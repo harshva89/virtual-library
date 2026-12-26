@@ -73,6 +73,10 @@ NEGATIVE_TERMS = {
     "self help": 5,
     "religion": 4,
     "devotional": 5,
+    "history and criticism": 4,
+    "literary criticism": 5,
+    "criticism": 4,
+    "technique": 3,
 }
 
 ENGLISH_KEYS = {"/languages/eng", "/languages/en", "eng", "en"}
@@ -238,7 +242,7 @@ def build_report(checked: list[dict[str, Any]], limit: int) -> dict[str, Any]:
     }
 
 
-def dry_run(works_dump: Path, limit: int, report_path: Path) -> None:
+def dry_run(works_dump: Path, limit: int, report_path: Path, editions_dump: Path | None) -> None:
     checked: list[dict[str, Any]] = []
     with open_text(works_dump) as source:
         for line in source:
@@ -248,12 +252,29 @@ def dry_run(works_dump: Path, limit: int, report_path: Path) -> None:
             checked.append(classify(record))
             if len(checked) >= limit:
                 break
+    if editions_dump:
+        candidate_keys = {item["work_key"] for item in checked}
+        english_keys: set[str] = set()
+        with open_text(editions_dump) as source:
+            for line in source:
+                record = parse_dump_line(line)
+                if not record or record["_type"] != "/type/edition" or not english_edition(record):
+                    continue
+                edition_work_keys = {ref_key(item) for item in record.get("works", []) if ref_key(item)}
+                english_keys.update(edition_work_keys & candidate_keys)
+        for item in checked:
+            item["english_edition_found"] = item["work_key"] in english_keys
+            item["classification_decision"] = item["decision"]
+            if item["decision"] == "include" and not item["english_edition_found"]:
+                item["decision"] = "exclude_no_english_edition"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(build_report(checked, limit), ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"processed": len(checked), "counts": build_report(checked, limit)["counts"], "report": str(report_path)}))
 
 
 def full_build(works_dump: Path, database: Path, editions_dump: Path | None) -> None:
+    if not editions_dump:
+        raise SystemExit("--editions-dump is required for the strict English-only catalog build")
     database.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(database)
     create_schema(connection)
@@ -275,23 +296,27 @@ def full_build(works_dump: Path, database: Path, editions_dump: Path | None) -> 
             )
             connection.executemany("INSERT OR IGNORE INTO work_authors VALUES (?, ?)", [(item["work_key"], key) for key in item["author_keys"]])
             connection.executemany("INSERT OR IGNORE INTO work_subjects VALUES (?, ?)", [(item["work_key"], subject) for subject in item["subjects"]])
-    if editions_dump:
-        with open_text(editions_dump) as source, connection:
-            for line in source:
-                record = parse_dump_line(line)
-                if not record or record["_type"] != "/type/edition" or not english_edition(record):
+    connection.execute("CREATE TEMP TABLE english_work_keys (work_key TEXT PRIMARY KEY)")
+    with open_text(editions_dump) as source, connection:
+        for line in source:
+            record = parse_dump_line(line)
+            if not record or record["_type"] != "/type/edition" or not english_edition(record):
+                continue
+            works = [ref_key(item) for item in record.get("works", []) if ref_key(item)]
+            for work_key in works:
+                if work_key not in accepted_keys:
                     continue
-                works = [ref_key(item) for item in record.get("works", []) if ref_key(item)]
-                for work_key in works:
-                    if work_key not in accepted_keys:
-                        continue
-                    isbns10 = record.get("isbn_10") or []
-                    isbns13 = record.get("isbn_13") or []
-                    covers = record.get("covers") or []
-                    connection.execute(
-                        "INSERT OR REPLACE INTO editions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (record["_key"], work_key, isbns10[0] if isbns10 else None, isbns13[0] if isbns13 else None, ", ".join(list_text(record.get("publishers"))), text_value(record.get("publish_date")), "en", record.get("number_of_pages"), text_value(record.get("physical_format")), covers[0] if covers else None),
-                    )
+                connection.execute("INSERT OR IGNORE INTO english_work_keys VALUES (?)", (work_key,))
+                isbns10 = record.get("isbn_10") or []
+                isbns13 = record.get("isbn_13") or []
+                covers = record.get("covers") or []
+                connection.execute(
+                    "INSERT OR REPLACE INTO editions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (record["_key"], work_key, isbns10[0] if isbns10 else None, isbns13[0] if isbns13 else None, ", ".join(list_text(record.get("publishers"))), text_value(record.get("publish_date")), "en", record.get("number_of_pages"), text_value(record.get("physical_format")), covers[0] if covers else None),
+                )
+    connection.execute("DELETE FROM works WHERE work_key NOT IN (SELECT work_key FROM english_work_keys)")
+    connection.execute("DELETE FROM work_authors WHERE work_key NOT IN (SELECT work_key FROM english_work_keys)")
+    connection.execute("DELETE FROM work_subjects WHERE work_key NOT IN (SELECT work_key FROM english_work_keys)")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_editions_work ON editions(work_key)")
     connection.commit()
     print(json.dumps({"database": str(database), "accepted_works": len(accepted_keys)}))
@@ -306,7 +331,7 @@ def main() -> None:
     parser.add_argument("--report", type=Path, default=Path("data/dry-run-report.json"))
     args = parser.parse_args()
     if args.dry_run:
-        dry_run(args.works_dump, args.dry_run, args.report)
+        dry_run(args.works_dump, args.dry_run, args.report, args.editions_dump)
     else:
         full_build(args.works_dump, args.database, args.editions_dump)
 

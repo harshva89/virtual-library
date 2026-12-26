@@ -17,7 +17,7 @@ python scripts/build_catalog.py `
   --report data/dry-run-1000.json
 ```
 
-The report contains every decision, score, matched terms, title, subjects, description, and cover ID. Full database construction omits `--dry-run` and can additionally accept `--editions-dump`.
+To apply the strict English-edition check during the dry run, also pass `--editions-dump data/dumps/ol_dump_editions_latest.txt.gz`. The report contains every decision, score, matched terms, title, subjects, description, cover ID, and English-edition match. Full database construction requires `--editions-dump`.
 
 ## Run
 

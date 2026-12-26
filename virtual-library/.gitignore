@@ -7,3 +7,5 @@ data/*.db-shm
 data/dumps/
 data/covers/
 data/cache/
+data/*.json
+data/*.txt
