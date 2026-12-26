@@ -19,6 +19,16 @@ python scripts/build_catalog.py `
 
 To apply the strict English-edition check during the dry run, also pass `--editions-dump data/dumps/ol_dump_editions_latest.txt.gz`. The report contains every decision, score, matched terms, title, subjects, description, cover ID, and English-edition match. Full database construction requires `--editions-dump`.
 
+## Run the browser MVP
+
+From this directory:
+
+```powershell
+python web/server.py --port 8000
+```
+
+Open <http://localhost:8000>. The app uses the SQLite database when available and falls back to two sample books while the database is still being built. Missing back-cover and spine assets are represented by white/default surfaces; adding those files later will not require changing the app's data flow.
+
 ## Run
 
 ```powershell
