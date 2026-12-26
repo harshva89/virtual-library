@@ -72,6 +72,9 @@ def main() -> None:
     parser.add_argument("--report", type=Path, default=PROJECT / "data" / "surface-build-report.json")
     args = parser.parse_args()
 
+    args.database = args.database.resolve()
+    args.output_dir = args.output_dir.resolve()
+    args.report = args.report.resolve()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(args.database)
