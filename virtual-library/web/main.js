@@ -5,7 +5,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x090a0b);
 scene.fog = new THREE.Fog(0x090a0b, 30, 105);
 const camera = new THREE.PerspectiveCamera(68, innerWidth / innerHeight, 0.1, 180);
-camera.position.set(0, 1.72, 27);
+camera.position.set(0, 2.05, 27);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
@@ -200,7 +200,7 @@ function animate() {
   const move = new THREE.Vector3(Number(state.keys.has('d')) - Number(state.keys.has('a')), 0, Number(state.keys.has('s')) - Number(state.keys.has('w')));
   if (move.lengthSq()) move.normalize().applyAxisAngle(new THREE.Vector3(0, 1, 0), state.yaw);
   camera.position.addScaledVector(move, dt * (state.keys.has('shift') ? 8 : 4.5));
-  camera.position.y = 1.72; camera.position.x = Math.max(-19.4, Math.min(19.4, camera.position.x)); camera.position.z = Math.max(-32, Math.min(32, camera.position.z));
+  camera.position.y = 2.05; camera.position.x = Math.max(-19.4, Math.min(19.4, camera.position.x)); camera.position.z = Math.max(-32, Math.min(32, camera.position.z));
   renderer.render(scene, camera);
 }
 
