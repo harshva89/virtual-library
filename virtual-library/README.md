@@ -4,6 +4,21 @@ Generates deterministic front-cover, back-cover, and side/spine textures for a b
 
 The generator uses the real front-cover image, samples its colors, and draws the back-cover copy and side-cover typography with Pillow. It does not require an LLM or an image-generation model.
 
+## Build the local novel catalog
+
+The catalog builder reads Open Library's local TSV/JSON dumps. It keeps English-language editions, including translations into English, and classifies fiction broadly across fantasy, science fiction, mystery, romance, horror, literary fiction, and related novel genres while excluding obvious non-novel categories.
+
+Dry-run the classifier on the first 1,000 works:
+
+```powershell
+python scripts/build_catalog.py `
+  --works-dump data/dumps/ol_dump_works_latest.txt.gz `
+  --dry-run 1000 `
+  --report data/dry-run-1000.json
+```
+
+The report contains every decision, score, matched terms, title, subjects, description, and cover ID. Full database construction omits `--dry-run` and can additionally accept `--editions-dump`.
+
 ## Run
 
 ```powershell
