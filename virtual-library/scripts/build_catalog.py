@@ -13,6 +13,8 @@ import gzip
 import json
 import re
 import sqlite3
+import sys
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable, TextIO
@@ -255,13 +257,23 @@ def dry_run(works_dump: Path, limit: int, report_path: Path, editions_dump: Path
     if editions_dump:
         candidate_keys = {item["work_key"] for item in checked}
         english_keys: set[str] = set()
+        started = time.monotonic()
+        line_count = 0
+        print(f"Scanning editions dump for English matches ({len(candidate_keys)} works)...", file=sys.stderr, flush=True)
         with open_text(editions_dump) as source:
             for line in source:
+                line_count += 1
                 record = parse_dump_line(line)
                 if not record or record["_type"] != "/type/edition" or not english_edition(record):
+                    if line_count % 500_000 == 0:
+                        elapsed = max(time.monotonic() - started, 0.1)
+                        print(f"Scanned {line_count:,} edition records ({line_count / elapsed:,.0f}/sec)...", file=sys.stderr, flush=True)
                     continue
                 edition_work_keys = {ref_key(item) for item in record.get("works", []) if ref_key(item)}
                 english_keys.update(edition_work_keys & candidate_keys)
+                if line_count % 500_000 == 0:
+                    elapsed = max(time.monotonic() - started, 0.1)
+                    print(f"Scanned {line_count:,} edition records ({line_count / elapsed:,.0f}/sec)...", file=sys.stderr, flush=True)
         for item in checked:
             item["english_edition_found"] = item["work_key"] in english_keys
             item["classification_decision"] = item["decision"]
