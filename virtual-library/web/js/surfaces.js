@@ -17,33 +17,47 @@ export function drawSpine(g, x, y, w, h, book) {
   g.translate(x + w / 2, y + h * 0.11);
   g.rotate(Math.PI / 2);
   g.textBaseline = 'middle';
-  g.fillStyle = '#f5e4b8';
-  const size = Math.max(9, Math.min(w * 0.58, h * 0.09));
-  g.font = `bold ${size}px Georgia`;
-  g.fillText(clip(g, book.title, h * 0.54), 0, 0);
-  g.font = `${size * 0.8}px Georgia`;
+  g.fillStyle = book.ink || '#f5e4b8';
+  const titleSize = fitFont(g, book.title, h * 0.54, Math.max(9, Math.min(w * 0.58, h * 0.09)), true);
+  g.font = `bold ${titleSize}px Georgia`;
+  g.fillText(book.title, 0, 0);
+  const authorSize = fitFont(g, book.author.split(' ').pop(), h * 0.22, titleSize * 0.8, false);
+  g.font = `${authorSize}px Georgia`;
   g.textAlign = 'right';
-  g.fillText(clip(g, book.author.split(' ').pop(), h * 0.22), h * 0.77, 0);
+  g.fillText(book.author.split(' ').pop(), h * 0.77, 0);
   g.restore();
 }
 
-function clip(g, text, max) {
-  if (g.measureText(text).width <= max) return text;
-  while (text.length > 1 && g.measureText(text + '…').width > max) text = text.slice(0, -1);
-  return text + '…';
+function fitFont(g, text, maxWidth, start, bold = false) {
+  let size = Math.max(4, Math.floor(start));
+  while (size > 4) {
+    g.font = `${bold ? 'bold ' : ''}${size}px Georgia`;
+    if (g.measureText(text).width <= maxWidth) break;
+    size -= 1;
+  }
+  return size;
 }
 
-function wrap(g, text, x, y, width, lineH, maxLines) {
+function wrapLines(g, text, width) {
   let line = '', lines = 0;
+  const result = [];
   for (const word of text.split(/\s+/)) {
     const next = line ? `${line} ${word}` : word;
     if (g.measureText(next).width > width && line) {
-      if (++lines === maxLines) { g.fillText(line + ' …', x, y, width); return y + lineH; }
-      g.fillText(line, x, y, width); y += lineH; line = word;
+      result.push(line); lines += 1; line = word;
     } else line = next;
   }
-  g.fillText(line, x, y, width);
-  return y + lineH;
+  if (line) result.push(line);
+  return result;
+}
+
+function wrap(g, text, x, y, width, lineH, maxLines = Infinity) {
+  const result = wrapLines(g, text, width).slice(0, maxLines);
+  for (const line of result) {
+    g.fillText(line, x, y, width);
+    y += lineH;
+  }
+  return y;
 }
 
 export function spineTexture(b) {
@@ -68,10 +82,31 @@ export function placeholderCover(b) {
 export function backTexture(b) {
   return canvasTexture(512, 768, (g) => {
     g.fillStyle = bookColor(b.key); g.fillRect(0, 0, 512, 768);
-    g.fillStyle = '#f5e4b8'; g.font = 'bold 30px Georgia';
-    let y = wrap(g, b.title, 44, 70, 424, 38, 3) + 20;
-    g.font = '21px Georgia';
-    wrap(g, b.description || 'No synopsis is recorded for this book.', 44, y, 424, 29, Math.floor((660 - y) / 29));
+    g.fillStyle = '#f5e4b8'; g.textAlign = 'center';
+    let titleSize = 30, titleLines;
+    do {
+      g.font = `bold ${titleSize}px Georgia`;
+      titleLines = wrapLines(g, b.title, 424);
+      if (titleLines.length <= 3) break;
+      titleSize -= 1;
+    } while (titleSize > 4);
+    g.font = `bold ${titleSize}px Georgia`;
+    let y = 70;
+    for (const line of titleLines) { g.fillText(line, 256, y); y += titleSize * 1.25; }
+    y += 20;
+    const authorSize = fitFont(g, b.authors[0], 424, 27, false);
+    g.font = `${authorSize}px Georgia`; g.fillText(b.authors[0], 256, y); y += authorSize * 1.5 + 30;
+    const body = b.description || 'No synopsis is recorded for this book.';
+    let bodySize = 21, bodyLines, bodyLineH;
+    do {
+      g.font = `${bodySize}px Georgia`;
+      bodyLines = wrapLines(g, body, 424);
+      bodyLineH = bodySize * 1.38;
+      if (bodyLines.length * bodyLineH <= 660 - y) break;
+      bodySize -= 1;
+    } while (bodySize > 4);
+    g.font = `${bodySize}px Georgia`;
+    for (const line of bodyLines) { g.fillText(line, 256, y); y += bodyLineH; }
     const isbn = b.edition.isbn13 || b.edition.isbn10;
     if (isbn) { g.fillStyle = '#fff'; g.fillRect(300, 690, 170, 44); g.fillStyle = '#111'; g.font = '17px monospace'; g.fillText(isbn, 310, 718); }
   });

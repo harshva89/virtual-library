@@ -6,6 +6,7 @@ data/*.db-wal
 data/*.db-shm
 data/dumps/
 data/covers/
+data/cover-cache/
 data/cache/
 data/*.json
 data/*.txt

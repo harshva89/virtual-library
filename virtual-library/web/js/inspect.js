@@ -29,12 +29,19 @@ export class Inspector {
     // on the shelf the spine faces the reader; in the hand the front cover does
     this.yaw = 0; this.pitch = 0; this.flips = 0;
 
-    const url = detail.cover ? `/api/cover/${detail.cover}` : detail.coverUrl;
-    if (url) new THREE.TextureLoader().load(url, tex => {
-      if (this.book?.material[4] !== front) return tex.dispose();
-      tex.colorSpace = THREE.SRGBColorSpace;
-      front.map.dispose(); front.map = tex; front.needsUpdate = true;
-    });
+    const loader = new THREE.TextureLoader();
+    const load = (kind, material, fallbackUrl) => {
+      const url = detail.assets?.includes(kind) ? `/api/asset/${detail.key.split('/').pop()}/${kind}` : fallbackUrl;
+      if (!url) return;
+      loader.load(url, tex => {
+        if (!this.book || this.book.material[material] !== mats[material]) return tex.dispose();
+        tex.colorSpace = THREE.SRGBColorSpace;
+        mats[material].map?.dispose(); mats[material].map = tex; mats[material].needsUpdate = true;
+      }, undefined, () => {});
+    };
+    load('front', 4, detail.cover ? `/api/cover/${detail.cover}` : detail.coverUrl);
+    load('spine', 1, null);
+    load('back', 5, null);
   }
 
   close() {

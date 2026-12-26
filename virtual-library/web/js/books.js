@@ -45,7 +45,7 @@ export class Shelves {
         const x = -this.info.shelfWidth / 2 + b.x + b.t / 2, y = this.map.shelfY(b.shelf);
         m.compose(new THREE.Vector3(x, y + b.h / 2, -SETBACK - DEPTH / 2), q, new THREE.Vector3(b.t, b.h, DEPTH));
         covers.setMatrixAt(i, m);
-        covers.setColorAt(i, color.set(bookColor(b.key)));
+        covers.setColorAt(i, color.set(b.color || bookColor(b.key)));
         m.compose(new THREE.Vector3(x, y + b.h - 0.001, -SETBACK - DEPTH / 2 - 0.008), q, new THREE.Vector3(b.t * 0.72, 0.006, DEPTH - 0.028));
         pages.setMatrixAt(i, m);
       });
@@ -70,10 +70,29 @@ export class Shelves {
       plane.position.set(0, this.map.shelfY(s) + LABEL_H / 2, -SETBACK + 0.0015);
       entry.group.add(plane);
       entry.labels.push(plane);
+      entry.generatedSpines = [];
+      const loader = new THREE.TextureLoader();
+      for (const b of row) {
+        if (!b.assets?.includes('spine')) continue;
+        loader.load(`/api/asset/${b.key.split('/').pop()}/spine`, texture => {
+          if (!entry.labels?.includes(plane)) return texture.dispose();
+          texture.colorSpace = THREE.SRGBColorSpace;
+          const spine = new THREE.Mesh(new THREE.PlaneGeometry(b.t, b.h),
+            new THREE.MeshBasicMaterial({ map: texture, transparent: true }));
+          spine.position.set(-W / 2 + b.x + b.t / 2, this.map.shelfY(s) + b.h / 2, -SETBACK + 0.002);
+          entry.group.add(spine);
+          entry.generatedSpines.push(spine);
+        }, undefined, () => {});
+      }
     }
   }
 
   removeLabels(entry) {
+    for (const spine of entry.generatedSpines || []) {
+      entry.group.remove(spine);
+      spine.material.map?.dispose(); spine.material.dispose(); spine.geometry.dispose();
+    }
+    entry.generatedSpines = [];
     for (const p of entry.labels) {
       entry.group.remove(p);
       p.material.map.dispose(); p.material.dispose(); p.geometry.dispose();

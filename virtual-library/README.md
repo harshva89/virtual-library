@@ -117,7 +117,7 @@ CREATE VIRTUAL TABLE books_fts USING fts5(
 );
 ```
 
-The schema already has `ratings` for a future ratings import. Goodreads data is not included in the Open Library bulk dumps, so Goodreads lookup is planned as a live selected-book feature. Generated `back_cover_path` and `spine_path` fields are also planned for the catalog/API layer when those surfaces are populated.
+The schema already has `ratings` for a future ratings import. Goodreads data is not included in the Open Library bulk dumps, so Goodreads lookup is planned as a live selected-book feature. The derived `data/app.db` is built separately and contains the curated shelf list plus a whole-catalog FTS5 search index.
 
 ## What `build_catalog.py` does
 
@@ -175,24 +175,24 @@ python web\server.py --port 8000
 
 Open <http://localhost:8000> in Chrome.
 
-## Book surfaces
+## Book covers
 
-`generate_book_surfaces.py` creates deterministic back-cover and spine textures for one book from a real front cover, title, author, and synopsis using Pillow. It does not require an LLM or image-generation service.
+`scripts/generate_covers.py` creates cover-derived `front.jpg`, `spine.jpg`, `back.jpg`, and `meta.json` files under `data/covers/<OLID>/`. It replaces the previous surface generator and can use optional OCR for title/author colour detection.
 
-After the full catalog build finishes, generate surfaces for the entire catalog with the resumable batch runner:
+Build the curated shortlist and fast search database first:
 
 ```powershell
-python scripts\generate_catalog_surfaces.py `
-  --database data\library.db `
-  --output-dir data\book-surfaces `
-  --report data\surface-build-report.json
+python scripts\build_app_db.py
 ```
 
-The runner downloads each available Open Library front cover, generates `spine.png` and `back-cover.png`, stores their relative paths in the separate `book_surfaces` table, commits after every book, and skips already completed books on later runs. Books without a front-cover URL are recorded as skipped in the report.
-
-Example:
+Then generate a review batch:
 
 ```powershell
-python generate_book_surfaces.py --output-dir generated
+pip install pillow numpy easyocr
+python scripts\generate_covers.py --app-db data\app.db --limit 50 --download --contact you@example.com
+```
+
+```powershell
+python scripts\generate_covers.py --app-db data\app.db --download --contact you@example.com
 ```
 

@@ -3,6 +3,8 @@
 Independent of the 3D map: a map only has to provide CABINETS_PER_HALL slots,
 each SHELVES shelves of SHELF_WIDTH metres.
 """
+import json
+import re
 import sqlite3
 import zlib
 from pathlib import Path
@@ -57,10 +59,14 @@ def sort_name(name):
 
 
 class Catalog:
-    def __init__(self, db_path):
+    def __init__(self, db_path, app_db_path):
         self.db_path = Path(db_path).resolve()
+        self.app_db = Path(app_db_path).resolve()
         if not self.db_path.exists():
             raise FileNotFoundError(f"Database not found: {self.db_path}")
+        if not self.app_db.exists():
+            raise FileNotFoundError(f"App database not found: {self.app_db}. Run scripts\\build_app_db.py first.")
+        self.covers_dir = self.db_path.parent / "covers"
         self._load()
 
     def connect(self):
@@ -68,41 +74,56 @@ class Catalog:
         con.row_factory = sqlite3.Row
         return con
 
+    def _asset_info(self, key):
+        olid = key.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"OL\w+", olid):
+            return [], None, None
+        folder = self.covers_dir / olid
+        assets = [kind for kind in ("front", "spine", "back") if (folder / f"{kind}.jpg").is_file()]
+        meta = {}
+        try:
+            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+        return assets, meta.get("bg"), meta.get("title_colour")
+
+    def record(self, con, key, genre_override=None):
+        work = con.execute(
+            "SELECT work_key, title, cover_id, front_cover_url, description, first_publish_year "
+            "FROM works WHERE work_key=?", (key,)).fetchone()
+        if not work:
+            return None
+        names = [r[0] for r in con.execute(
+            "SELECT a.name FROM work_authors wa LEFT JOIN authors a USING(author_key) "
+            "WHERE wa.work_key=? ORDER BY wa.rowid", (key,)) if r[0]]
+        subjects = [r[0] for r in con.execute(
+            "SELECT subject FROM work_subjects WHERE work_key=? ORDER BY rowid", (key,))]
+        editions = con.execute(
+            "SELECT page_count, cover_id, isbn13, isbn10, publisher, publish_date, physical_format "
+            "FROM editions WHERE work_key=?", (key,)).fetchall()
+        pages = sorted(r[0] for r in editions if r[0] and 20 <= r[0] <= 3000)
+        median_pages = pages[len(pages) // 2] if pages else None
+        edition_cover = next((r[1] for r in editions if r[1] and r[1] > 0), None)
+        cover = work["cover_id"] if work["cover_id"] and work["cover_id"] > 0 else edition_cover
+        best = next((r for r in sorted(editions, key=lambda r: (r[2] is None, r[5] is None)) if r[2] or r[3]),
+                    editions[0] if editions else None)
+        assets, color, ink = self._asset_info(key)
+        return {
+            "key": key, "title": work["title"], "author": names[0] if names else "Unknown author",
+            "authors": names or ["Unknown author"], "genre": genre_override or genre_for(subjects),
+            "pages": median_pages, "cover": cover, "cover_url": work["front_cover_url"],
+            "t": thickness_for(median_pages), "h": height_for(key), "subjects": subjects[:12],
+            "description": work["description"], "year": work["first_publish_year"],
+            "edition": dict(best) if best else {}, "assets": assets, "color": color, "ink": ink,
+        }
+
     def _load(self):
         con = self.connect()
         try:
-            # ORDER BY rowid keeps the insertion order, so "first genre/author" means what you expect.
-            subjects = {}
-            for r in con.execute("SELECT work_key, subject FROM work_subjects ORDER BY rowid"):
-                subjects.setdefault(r[0], []).append(r[1])
-            authors = {}
-            for r in con.execute(
-                "SELECT wa.work_key, a.name FROM work_authors wa "
-                "LEFT JOIN authors a ON a.author_key = wa.author_key ORDER BY wa.rowid"
-            ):
-                if r[1]:
-                    authors.setdefault(r[0], []).append(r[1])
-            editions = {}
-            for r in con.execute("SELECT work_key, page_count, cover_id FROM editions"):
-                e = editions.setdefault(r[0], [[], None])
-                if r[1] and 20 <= r[1] <= 3000:
-                    e[0].append(r[1])
-                if e[1] is None and r[2] and r[2] > 0:
-                    e[1] = r[2]
-
-            books = []
-            for r in con.execute("SELECT work_key, title, cover_id, front_cover_url FROM works"):
-                key = r["work_key"]
-                pages, ed_cover = editions.get(key, ([], None))
-                pages = sorted(pages)[len(pages) // 2] if pages else None
-                names = authors.get(key) or ["Unknown author"]
-                cover = r["cover_id"] if r["cover_id"] and r["cover_id"] > 0 else ed_cover
-                books.append({
-                    "key": key, "title": r["title"], "author": names[0], "authors": names,
-                    "genre": genre_for(subjects.get(key, [])), "pages": pages,
-                    "cover": cover, "cover_url": r["front_cover_url"],
-                    "t": thickness_for(pages), "h": height_for(key),
-                })
+            con.execute("ATTACH DATABASE ? AS app", (str(self.app_db),))
+            books = [self.record(con, row[0], row[1])
+                     for row in con.execute("SELECT work_key, genre FROM app.library_books ORDER BY rowid")]
+            books = [book for book in books if book]
         finally:
             con.close()
 
@@ -152,7 +173,7 @@ class Catalog:
                 "cabinetsPerHall": CABINETS_PER_HALL, "halls": halls}
 
     def cabinet(self, cab_id):
-        fields = ("key", "title", "author", "shelf", "x", "t", "h")
+        fields = ("key", "title", "author", "shelf", "x", "t", "h", "color", "ink", "assets")
         return [{f: b[f] for f in fields} for b in self.cabinets[cab_id]["books"]]
 
     def location(self, b):
@@ -172,50 +193,47 @@ class Catalog:
         }
 
     def search(self, query, limit=40):
-        words = query.casefold().split()
-        if not words:
+        words = re.findall(r"\w+", query)
+        if sum(map(len, words)) < 2:
             return []
-        con = self.connect()
+        match = " ".join(f'"{word}"*' for word in words)
+        con = sqlite3.connect(f"{self.app_db.as_uri()}?mode=ro", uri=True)
         try:
-            like = "%" + " ".join(words).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            by_subject = {r[0] for r in con.execute(
-                "SELECT work_key FROM work_subjects WHERE subject LIKE ? ESCAPE '\\'", (like,))}
+            sql = "SELECT work_key, title, authors, genre FROM search WHERE search MATCH ? {} ORDER BY rowid LIMIT ?"
+            fetch_limit = limit * 4
+            shelved = con.execute(sql.format("AND work_key IN (SELECT work_key FROM library_books)"),
+                                  (match, fetch_limit)).fetchall()
+            everything = con.execute(sql.format(""), (match, fetch_limit)).fetchall()
         finally:
             con.close()
-        hits = []
-        for b in self.books:
-            title = b["title"].casefold()
-            hay = f"{title} {' '.join(b['authors'])} {b['genre']}".casefold()
-            in_text = all(w in hay for w in words)
-            if in_text or b["key"] in by_subject:
-                rank = 0 if title.startswith(words[0]) else 1 if in_text else 2
-                hits.append((rank, title, b))
-        hits.sort(key=lambda h: h[:2])
-        return [{"key": b["key"], "title": b["title"], "author": b["author"], "genre": b["genre"],
-                 "location": self.location(b)} for _, _, b in hits[:limit]]
+        rows, seen_titles = [], set()
+        for row in shelved + everything:
+            title_key = re.sub(r"\W+", " ", row[1].casefold()).strip()
+            if row[0] in {item[0] for item in rows} or title_key in seen_titles:
+                continue
+            seen_titles.add(title_key)
+            rows.append(row)
+            if len(rows) >= limit:
+                break
+        return [{"key": key, "title": title, "author": authors.split(", ")[0] or "Unknown author",
+                 "genre": genre, "location": self.location(self.by_key[key]) if key in self.by_key else None}
+                for key, title, authors, genre in rows]
 
     def detail(self, key):
-        b = self.by_key.get(key)
-        if not b:
-            return None
         con = self.connect()
         try:
-            w = con.execute("SELECT description, first_publish_year FROM works WHERE work_key=?", (key,)).fetchone()
-            ed = con.execute(
-                "SELECT isbn13, isbn10, publisher, publish_date, physical_format FROM editions "
-                "WHERE work_key=? ORDER BY (isbn13 IS NULL), (publisher IS NULL) LIMIT 1", (key,)).fetchone()
+            b = self.record(con, key, self.by_key[key]["genre"] if key in self.by_key else None)
+            if not b:
+                return None
             rating = con.execute("SELECT average_rating, ratings_count FROM ratings WHERE work_key=?", (key,)).fetchone()
-            subs = [r[0] for r in con.execute(
-                "SELECT subject FROM work_subjects WHERE work_key=? ORDER BY rowid LIMIT 12", (key,))]
         finally:
             con.close()
         return {
             "key": key, "title": b["title"], "authors": b["authors"], "genre": b["genre"],
             "pages": b["pages"], "cover": b["cover"], "coverUrl": b["cover_url"],
-            "t": b["t"], "h": b["h"], "subjects": subs,
-            "description": w["description"] if w else None,
-            "year": w["first_publish_year"] if w else None,
-            "edition": dict(ed) if ed else {},
+            "t": b["t"], "h": b["h"], "subjects": b["subjects"],
+            "description": b["description"], "year": b["year"], "edition": b["edition"],
             "rating": dict(rating) if rating else None,
-            "location": self.location(b),
+            "assets": b["assets"], "color": b["color"], "ink": b["ink"],
+            "location": self.location(self.by_key[key]) if key in self.by_key else None,
         }

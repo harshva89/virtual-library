@@ -46,9 +46,9 @@ function goToHall(n, respawn = true) {
   map.setSigns(h.cabinets);
   guide.hide();
   if (respawn) player.respawn();
-  $('#where').textContent = `Hall ${n + 1} of ${info.halls.length}` + (h.genres.length ? ` · ${h.genres.join(', ')}` : ' · empty');
+  $('#where').textContent = `Hall ${n + 1} of ${info.halls.length}`;
   renderer.shadowMap.needsUpdate = true;
-  if (target?.location.hall === n) highlight(); 
+  if (target?.location?.hall === n) highlight();
 }
 
 // ---------- panels ----------
@@ -70,7 +70,7 @@ function toggleDirectory() {
 }
 $('#dirBtn').onclick = toggleDirectory;
 
-let searchTimer, searchSeq = 0;
+let searchTimer, searchSeq = 0, searchController;
 $('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
 $('#q').addEventListener('focus', () => document.exitPointerLock());
 $('#search').addEventListener('submit', e => { e.preventDefault(); clearTimeout(searchTimer); runSearch(); });
@@ -78,13 +78,22 @@ $('#search').addEventListener('submit', e => { e.preventDefault(); clearTimeout(
 async function runSearch() {
   const q = $('#q').value.trim(), seq = ++searchSeq, box = $('#results');
   $('#directory').hidden = true;
-  if (!q) { box.hidden = true; return; }
-  const hits = await api(`/api/search?q=${encodeURIComponent(q)}`);
+  if (q.replace(/\W/g, '').length < 2) { box.hidden = true; return; }
+  searchController?.abort(); searchController = new AbortController();
+  let hits;
+  try {
+    const response = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: searchController.signal });
+    if (!response.ok) throw new Error(`search: ${response.status}`);
+    hits = await response.json();
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    throw error;
+  }
   if (seq !== searchSeq) return;
   box.hidden = false;
   box.replaceChildren(...(hits.length ? hits.map(hit => {
     const b = el('button', hit.title, { className: 'row', type: 'button' });
-    b.append(el('small', `${hit.author} · ${hit.genre} · Hall ${hit.location.hall + 1}`));
+    b.append(el('small', `${hit.author} · ${hit.genre} · ${hit.location ? `Hall ${hit.location.hall + 1}` : 'In the stacks'}`));
     b.onclick = () => guideTo(hit);
     return b;
   }) : [el('p', 'No books match that search.')]));
@@ -93,6 +102,7 @@ async function runSearch() {
 async function guideTo(hit) {
   closePanels(); $('#q').blur();
   target = hit;
+  if (!hit.location) { showBook(hit.key, null, null); return; }
   if (hit.location.hall !== hall) goToHall(hit.location.hall);
   else highlight();
   $('#guide').hidden = false;
@@ -108,33 +118,40 @@ async function highlight() {
 $('#guide button').onclick = () => { target = null; guide.hide(); $('#guide').hidden = true; };
 
 // ---------- taking a book ----------
-async function takeBook(picked) {
+async function showBook(key, from, picked) {
   if (busy || held) return;
   busy = true;
   try {
-    const d = await api(`/api/book?key=${encodeURIComponent(picked.book.key)}`);
-    held = picked;
+    const d = await api(`/api/book?key=${encodeURIComponent(key)}`);
+    held = picked || { key };
     document.exitPointerLock();
-    camera.updateMatrixWorld();
-    const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
-    picked.matrix.decompose(pos, quat, new THREE.Vector3());
-    pos.applyMatrix4(camera.matrixWorldInverse);
-    // turn so the spine (-x of the held model) faces outwards, as it sat on the shelf
-    quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2));
-    quat.premultiply(camera.quaternion.clone().invert());
+    const origin = from || (picked ? (() => {
+      camera.updateMatrixWorld();
+      const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
+      picked.matrix.decompose(pos, quat, new THREE.Vector3());
+      pos.applyMatrix4(camera.matrixWorldInverse);
+      quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2));
+      quat.premultiply(camera.quaternion.clone().invert());
+      return { position: pos, quaternion: quat };
+    })() : { position: new THREE.Vector3(0, -0.4, -0.8), quaternion: new THREE.Quaternion() });
     inspector.camera.fov = 40;
-    inspector.open(d, { position: pos, quaternion: quat });
-    shelves.setTaken(picked, true);
+    inspector.open(d, origin);
+    if (picked) shelves.setTaken(picked, true);
     showDetails(d);
   } finally { busy = false; }
 }
 
+async function takeBook(picked) { return showBook(picked.book.key, null, picked); }
+
 function putBack() {
   if (!held) return;
-  shelves.setTaken(held, false);
+  if (held.mesh) shelves.setTaken(held, false);
   held = null;
   inspector.close();
   $('#details').hidden = true;
+  target = null;
+  guide.hide();
+  $('#guide').hidden = true;
 }
 
 function showDetails(d) {
@@ -147,7 +164,7 @@ function showDetails(d) {
   const rows = [['Genre', d.genre], ['First published', d.year], ['Publisher', ed.publisher], ['Edition date', ed.publish_date],
     ['Format', ed.physical_format], ['Pages', d.pages], ['ISBN', ed.isbn13 || ed.isbn10],
     ['Rating', d.rating?.average_rating && `${d.rating.average_rating.toFixed(2)} (${d.rating.ratings_count ?? 0})`],
-    ['Shelved', d.location.directions]];
+    ['Shelved', d.location ? d.location.directions : 'In the stacks']];
   for (const [k, v] of rows) if (v) dl.append(el('dt', k), el('dd', v));
   const link = el('a', 'Look up on Goodreads', { target: '_blank', rel: 'noopener',
     href: `https://www.goodreads.com/search?q=${encodeURIComponent(ed.isbn13 || ed.isbn10 || `${d.title} ${d.authors[0]}`)}` });
@@ -177,7 +194,7 @@ addEventListener('mousemove', e => {
 addEventListener('keydown', e => {
   if (e.code === 'Escape') { putBack(); closePanels(); $('#q').blur(); return; }
   if (e.target.matches('input')) return;
-  if (e.key === '/') { e.preventDefault(); putBack(); $('#q').focus(); }
+  if (e.key === '/') { e.preventDefault(); putBack(); $('#q').value = ''; $('#q').focus(); }
   else if (e.code === 'KeyM') { putBack(); toggleDirectory(); }
   else if (e.code === 'KeyF' && held) inspector.flip();
 });
@@ -213,7 +230,7 @@ renderer.setAnimationLoop(() => {
   tip.style.display = hovered ? 'block' : 'none';
   if (hovered) tip.textContent = `${hovered.book.title} — ${hovered.book.author}`;
 
-  if (target?.location.hall === hall) guide.update(clock.elapsedTime, map.route(camera.position, target.location.slot));
+  if (target?.location?.hall === hall) guide.update(clock.elapsedTime, map.route(camera.position, target.location.slot));
   inspector.update(dt);
   renderer.clear();
   renderer.render(scene, camera);
