@@ -153,7 +153,18 @@ Open <http://localhost:8000> in Chrome.
 
 ## Book surfaces
 
-`generate_book_surfaces.py` creates deterministic back-cover and spine textures from a real front cover, title, author, and synopsis using Pillow. It does not require an LLM or image-generation service. The generated assets can later be stored in a local asset directory and referenced by the catalog/API.
+`generate_book_surfaces.py` creates deterministic back-cover and spine textures for one book from a real front cover, title, author, and synopsis using Pillow. It does not require an LLM or image-generation service.
+
+After the full catalog build finishes, generate surfaces for the entire catalog with the resumable batch runner:
+
+```powershell
+python scripts\generate_catalog_surfaces.py `
+  --database data\library.db `
+  --output-dir data\book-surfaces `
+  --report data\surface-build-report.json
+```
+
+The runner downloads each available Open Library front cover, generates `spine.png` and `back-cover.png`, stores their relative paths in the separate `book_surfaces` table, commits after every book, and skips already completed books on later runs. Books without a front-cover URL are recorded as skipped in the report.
 
 Example:
 
