@@ -52,23 +52,7 @@ function goToHall(n, respawn = true) {
 }
 
 // ---------- panels ----------
-function closePanels() { $('#results').hidden = $('#directory').hidden = true; }
-
-function toggleDirectory() {
-  const box = $('#directory');
-  const open = box.hidden;
-  closePanels();
-  if (!open) return;
-  document.exitPointerLock();
-  box.hidden = false;
-  box.replaceChildren(el('h3', `Directory · ${info.books.toLocaleString()} books`), ...info.halls.map(h => {
-    const b = el('button', `Hall ${h.hall + 1}`, { className: 'row', type: 'button' });
-    b.append(el('small', h.genres.join(' · ') || 'Empty shelves'));
-    b.onclick = () => { closePanels(); goToHall(h.hall); };
-    return b;
-  }));
-}
-$('#dirBtn').onclick = toggleDirectory;
+function closePanels() { $('#results').hidden = true; }
 
 let searchTimer, searchSeq = 0, searchController;
 $('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
@@ -195,7 +179,6 @@ addEventListener('keydown', e => {
   if (e.code === 'Escape') { putBack(); closePanels(); $('#q').blur(); return; }
   if (e.target.matches('input')) return;
   if (e.key === '/') { e.preventDefault(); putBack(); $('#q').value = ''; $('#q').focus(); }
-  else if (e.code === 'KeyM') { putBack(); toggleDirectory(); }
   else if (e.code === 'KeyF' && held) inspector.flip();
 });
 

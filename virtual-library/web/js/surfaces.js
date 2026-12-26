@@ -108,6 +108,13 @@ export function backTexture(b) {
     g.font = `${bodySize}px Georgia`;
     for (const line of bodyLines) { g.fillText(line, 256, y); y += bodyLineH; }
     const isbn = b.edition.isbn13 || b.edition.isbn10;
-    if (isbn) { g.fillStyle = '#fff'; g.fillRect(300, 690, 170, 44); g.fillStyle = '#111'; g.font = '17px monospace'; g.fillText(isbn, 310, 718); }
+    if (isbn) {
+      const boxX = 300, boxY = 690, boxW = 170, boxH = 44;
+      g.fillStyle = '#fff'; g.fillRect(boxX, boxY, boxW, boxH);
+      g.fillStyle = '#111'; g.textAlign = 'center';
+      const isbnSize = fitFont(g, isbn, boxW - 12, 17, false);
+      g.font = `${isbnSize}px monospace`;
+      g.fillText(isbn, boxX + boxW / 2, boxY + boxH * 0.64);
+    }
   });
 }

@@ -66,7 +66,9 @@ export class Shelves {
         for (const b of row) drawSpine(g, b.x * PX, h - b.h * PX, b.t * PX, b.h * PX, b);
       });
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(W, LABEL_H),
-        new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.5, depthWrite: false }));
+        new THREE.MeshStandardMaterial({ map: tex, transparent: true, roughness: 0.5, depthWrite: false,
+          depthTest: true }));
+      plane.renderOrder = 1;
       plane.position.set(0, this.map.shelfY(s) + LABEL_H / 2, -SETBACK + 0.0015);
       entry.group.add(plane);
       entry.labels.push(plane);
@@ -78,8 +80,10 @@ export class Shelves {
           if (!entry.labels?.includes(plane)) return texture.dispose();
           texture.colorSpace = THREE.SRGBColorSpace;
           const spine = new THREE.Mesh(new THREE.PlaneGeometry(b.t, b.h),
-            new THREE.MeshBasicMaterial({ map: texture, transparent: true }));
+            new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide,
+              depthTest: true, depthWrite: false }));
           spine.position.set(-W / 2 + b.x + b.t / 2, this.map.shelfY(s) + b.h / 2, -SETBACK + 0.002);
+          spine.renderOrder = 2;
           entry.group.add(spine);
           entry.generatedSpines.push(spine);
         }, undefined, () => {});

@@ -199,15 +199,21 @@ class Catalog:
         match = " ".join(f'"{word}"*' for word in words)
         con = sqlite3.connect(f"{self.app_db.as_uri()}?mode=ro", uri=True)
         try:
-            sql = "SELECT work_key, title, authors, genre FROM search WHERE search MATCH ? {} ORDER BY rowid LIMIT ?"
+            sql = "SELECT work_key, title, authors, genre, subjects FROM search WHERE search MATCH ? {} ORDER BY rowid LIMIT ?"
             fetch_limit = limit * 4
             shelved = con.execute(sql.format("AND work_key IN (SELECT work_key FROM library_books)"),
                                   (match, fetch_limit)).fetchall()
             everything = con.execute(sql.format(""), (match, fetch_limit)).fetchall()
         finally:
             con.close()
+        def token_prefix(value, word):
+            return re.search(rf"(?<!\w){re.escape(word)}\w*", value.casefold()) is not None
+
         rows, seen_titles = [], set()
         for row in shelved + everything:
+            fields = (row[1], row[2], row[3], row[4])
+            if not any(all(token_prefix(field or "", word) for word in words) for field in fields):
+                continue
             title_key = re.sub(r"\W+", " ", row[1].casefold()).strip()
             if row[0] in {item[0] for item in rows} or title_key in seen_titles:
                 continue
@@ -217,7 +223,7 @@ class Catalog:
                 break
         return [{"key": key, "title": title, "author": authors.split(", ")[0] or "Unknown author",
                  "genre": genre, "location": self.location(self.by_key[key]) if key in self.by_key else None}
-                for key, title, authors, genre in rows]
+                for key, title, authors, genre, _subjects in rows]
 
     def detail(self, key):
         con = self.connect()
