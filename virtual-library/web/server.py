@@ -19,7 +19,10 @@ SAMPLE_BOOKS = [
 def database_books(query: str, limit: int) -> list[dict]:
     if not DB.exists():
         return SAMPLE_BOOKS
-    connection = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2)
+    try:
+        connection = sqlite3.connect(f"file:{DB}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error:
+        return SAMPLE_BOOKS
     connection.row_factory = sqlite3.Row
     try:
         pattern = f"%{query}%"
@@ -37,6 +40,8 @@ def database_books(query: str, limit: int) -> list[dict]:
             (query, pattern, pattern, pattern, limit),
         ).fetchall()
         return [dict(row) | {"back_cover_path": None, "spine_path": None} for row in rows]
+    except sqlite3.Error:
+        return SAMPLE_BOOKS
     finally:
         connection.close()
 
