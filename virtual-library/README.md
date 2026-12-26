@@ -31,6 +31,22 @@ The catalog keeps English novels, including works translated into English. It br
 
 The source dumps and generated database are local build inputs and are ignored by Git.
 
+### Import author names
+
+The works dump stores author references. To populate display names without rebuilding the works catalog, download the authors dump and run the incremental importer:
+
+```powershell
+Invoke-WebRequest `
+  -Uri https://openlibrary.org/data/ol_dump_authors_latest.txt.gz `
+  -OutFile data\dumps\ol_dump_authors_latest.txt.gz
+
+python scripts\import_authors.py `
+  --authors-dump data\dumps\ol_dump_authors_latest.txt.gz `
+  --database data\library.db
+```
+
+The importer scans the authors dump but writes only authors referenced by `work_authors`. Restart the browser server afterward so its in-memory catalog reloads the names.
+
 ## SQLite schema
 
 `data/library.db` uses SQLite WAL mode. The schema created by `scripts/build_catalog.py` is:
