@@ -1,15 +1,46 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Virtual Library</title>
-  <link rel="stylesheet" href="/style.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Virtual Library</title>
+<link rel="stylesheet" href="styles.css">
+<script type="importmap">
+{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
 </head>
 <body>
-  <aside class="panel left-panel"><div class="eyebrow">MAP 01 · THE OPEN STACKS</div><h1>Grand Reading Hall</h1><p class="muted">Walk the rows. Find a story.</p><label class="search"><span>⌕</span><input id="search" placeholder="Search title, subject..." /></label><div id="results" class="results"></div><div class="controls"><b>WASD</b> move <b>mouse</b> look <b>click a spine</b> inspect</div></aside>
-  <aside id="book-panel" class="panel book-panel hidden"><button id="close-book" class="close">×</button><div class="book-preview"><img id="book-cover" alt="Book cover" /><div class="surface-fallback">BACK / SPINE<br><small>not generated yet</small></div></div><div class="eyebrow">SELECTED BOOK</div><h2 id="book-title"></h2><p id="book-author" class="muted"></p><p id="book-description" class="description"></p><div id="book-meta" class="meta"></div></aside>
-  <div class="reticle">+</div><div class="hud"><span id="status">Loading shelves…</span><span>ROW <b id="row">A</b></span></div>
-  <script type="module" src="/main.js"></script>
+<canvas id="view"></canvas>
+<div id="crosshair"></div>
+<div id="hover"></div>
+
+<header id="topbar">
+  <div id="where"></div>
+  <form id="search" autocomplete="off">
+    <input id="q" type="search" placeholder="Search title, author, genre or subject  ( / )">
+  </form>
+  <button id="dirBtn" type="button">Directory (M)</button>
+</header>
+<div id="results" class="panel" hidden></div>
+<div id="directory" class="panel" hidden></div>
+<div id="guide" class="panel" hidden><p></p><button type="button">Stop guiding</button></div>
+<aside id="details" class="panel" hidden></aside>
+
+<div id="welcome">
+  <div class="card">
+    <h1>The Grand Reading Hall</h1>
+    <p id="status">Opening the doors…</p>
+    <ul>
+      <li><b>W A S D</b> walk · <b>Shift</b> hurry · <b>Mouse</b> look (arrow keys also turn)</li>
+      <li><b>Click</b> a book to take it down · drag to turn it · <b>F</b> flip</li>
+      <li><b>/</b> search · <b>M</b> directory · <b>Esc</b> release the mouse / put the book back</li>
+    </ul>
+    <button id="enter" type="button" disabled>Enter the library</button>
+  </div>
+</div>
+<script type="module" src="js/main.js"></script>
 </body>
 </html>
