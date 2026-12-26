@@ -9,3 +9,4 @@ data/covers/
 data/cache/
 data/*.json
 data/*.txt
+os_out
