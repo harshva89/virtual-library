@@ -33,7 +33,15 @@ The source dumps and generated database are local build inputs and are ignored b
 
 ### Import author names
 
-The works dump stores author references. To populate display names without rebuilding the works catalog, download the authors dump and run the incremental importer:
+The works dump stores author references. First backfill the missing work-to-author links if the catalog was built before the nested-author parser fix:
+
+```powershell
+python scripts\backfill_work_authors.py `
+  --works-dump data\dumps\ol_dump_works_latest.txt.gz `
+  --database data\library.db
+```
+
+Then download the authors dump and populate display names:
 
 ```powershell
 Invoke-WebRequest `

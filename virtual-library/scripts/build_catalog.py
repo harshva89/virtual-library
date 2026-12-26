@@ -117,7 +117,13 @@ def ref_key(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
-        return str(value.get("key", ""))
+        if value.get("key"):
+            return str(value["key"])
+        for nested in ("author", "work", "edition"):
+            if nested in value:
+                key = ref_key(value[nested])
+                if key:
+                    return key
     return ""
 
 
