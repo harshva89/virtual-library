@@ -39,6 +39,8 @@ def database_books(query: str, limit: int) -> list[dict]:
                ORDER BY w.title COLLATE NOCASE LIMIT ?""",
             (query, pattern, pattern, pattern, limit),
         ).fetchall()
+        if not rows:
+            return SAMPLE_BOOKS
         return [dict(row) | {"back_cover_path": None, "spine_path": None} for row in rows]
     except sqlite3.Error:
         return SAMPLE_BOOKS
