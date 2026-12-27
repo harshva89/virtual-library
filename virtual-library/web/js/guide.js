@@ -12,11 +12,12 @@ export class Guide {
     this.group.add(this.halo, this.beacon, this.dots);
   }
 
-  show(transform) {
+  show(transform, ceiling = 7) {
     this.halo.position.copy(transform.position);
     this.halo.rotation.y = transform.rotationY;
     this.halo.scale.set(transform.size[0] + 0.02, transform.size[1] + 0.02, transform.size[2] + 0.04);
-    this.beacon.position.set(transform.position.x, 5, transform.position.z);
+    this.beacon.position.set(transform.position.x, ceiling / 2 + 0.01, transform.position.z);
+    this.beacon.scale.y = ceiling / 4;                 // the cylinder is 4 m tall
     this.group.visible = true;
   }
 

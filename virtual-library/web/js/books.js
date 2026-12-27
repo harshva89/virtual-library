@@ -199,7 +199,16 @@ export class Shelves {
   pick(raycaster) {
     const meshes = [];
     for (const e of this.loaded.values()) if (e.covers && e.dist < raycaster.far) meshes.push(e.covers);
-    const hit = raycaster.intersectObjects([...meshes, ...this.map.occluders], false)[0];
+    const display = (this.map.pickables || []).filter(m => m.parent?.visible && m.visible);
+    const hit = raycaster.intersectObjects([...meshes, ...display, ...this.map.occluders], false)[0];
+    if (hit?.object.userData.display) {
+      // the inspector expects "spine towards +z"; a displayed book has its cover there instead
+      const position = new THREE.Vector3(), quaternion = new THREE.Quaternion();
+      hit.object.matrixWorld.decompose(position, quaternion, new THREE.Vector3());
+      quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2));
+      const matrix = new THREE.Matrix4().compose(position, quaternion, new THREE.Vector3(1, 1, 1));
+      return { book: hit.object.userData.book, mesh: hit.object, display: true, matrix };
+    }
     const books = hit?.object.userData.books;
     if (!books) return null;
     const matrix = new THREE.Matrix4();
@@ -210,6 +219,11 @@ export class Shelves {
 
   /** Hide / restore one book while it is in the reader's hands. */
   setTaken(picked, taken) {
+    if (picked.display) {                  // a table copy: the shelved copy stays where it is
+      picked.mesh.visible = !taken;
+      picked.saved = true;
+      return;
+    }
     if (taken) {
       picked.mesh.getMatrixAt(picked.index, picked.saved = new THREE.Matrix4());
       picked.mesh.setMatrixAt(picked.index, new THREE.Matrix4().makeScale(0, 0, 0));

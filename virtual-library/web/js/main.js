@@ -108,7 +108,7 @@ async function guideTo(hit) {
 async function highlight() {
   const t = target, books = await api(`/api/cabinet/${t.location.cabinet}`);
   const b = books.find(o => o.key === t.key);
-  if (b && target === t && hall === t.location.hall) guide.show(shelves.bookTransform(t.location.slot, b));
+  if (b && target === t && hall === t.location.hall) guide.show(shelves.bookTransform(t.location.slot, b), map.ceiling);
 }
 $('#guide button').onclick = () => { target = null; guide.hide(); $('#guide').hidden = true; };
 
@@ -278,6 +278,7 @@ function tick() {
   if (!held) player.update(dt);
   if (frame++ % 10 === 0) shelves.update(camera.position);
   shelves.work();
+  map.update?.(clock.elapsedTime, camera);
 
   if (held) hovered = null;
   else if (frame % 3 === 0) {

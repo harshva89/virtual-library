@@ -18,7 +18,17 @@ The application should provide:
 - The catalog, shelf layout, map design, and book-surface assets should remain independently replaceable and extensible.
 - Goodreads ratings are optional and should be fetched live when a selected book is opened, rather than blocking the bulk catalog build.
 
-The current first map is **Base** (the Grand Reading Hall), chosen on the start screen. It is a visual starting point; the map system is intended to support additional designs later.
+Maps are chosen on the start screen (or preselected with `/?map=id`):
+
+| id | Map | Design |
+| --- | --- | --- |
+| `base` | Base | The Grand Reading Hall: oak cases, barrel vault, long tables |
+| `ribbon` | Ribbon Hall | Timber ribs, lit shelves, blue seats and a fountain (after Vennesla Library) |
+| `timber` | Timber Library | Normal-height warm-wood library with downlights |
+| `oldtown` | Old Town Books | Dark-wood bookshop with gallery, bulbs and a table per genre |
+| `corner` | Corner Bookshop | Bright bookshop with garlands, court floor and a table per genre |
+
+Every map holds the same 40 shelf faces per hall. In the bookshops, the covers on the genre tables can be picked up like shelved books.
 
 ## Data source and catalog policy
 
