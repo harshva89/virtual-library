@@ -111,6 +111,7 @@ def create_mock(source_path: Path, mock_database: Path, mock_app: Path, source_k
                 "INSERT INTO editions VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (f"/editions/MOCK{number:06d}-{edition_number}", key, *edition),
             )
+    db.execute("CREATE INDEX editions_work_key ON editions(work_key)")
     db.commit()
     db.close()
 
