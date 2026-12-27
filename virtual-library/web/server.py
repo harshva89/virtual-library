@@ -7,6 +7,7 @@ import gzip
 import json
 import re
 import struct
+import sys
 import time
 import urllib.request
 from functools import partial
@@ -134,6 +135,14 @@ class Handler(SimpleHTTPRequestHandler):
                        "application/octet-stream", cache="max-age=86400")
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # The browser drops idle or cancelled connections (reload, closed tab, a newer search).
+        # That is harmless, so don't print a traceback for it; still report real errors.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 def main():
     p = argparse.ArgumentParser(description="Run the Virtual Library")
     p.add_argument("--database", default=str(PROJECT_ROOT / "data" / "library.db"))
@@ -153,7 +162,7 @@ def main():
 
     cache = Path(args.database).resolve().parent / "cover-cache"
     handler = partial(Handler, catalog=catalog, cache_dir=cache)
-    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
+    with Server(("127.0.0.1", args.port), handler) as server:
         print(f"Open http://localhost:{args.port} in Chrome  (Ctrl+C to stop)")
         try:
             server.serve_forever()

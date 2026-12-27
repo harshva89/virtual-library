@@ -230,10 +230,24 @@ addEventListener('mousemove', e => {
 });
 addEventListener('keydown', e => {
   if (!map) return;
-  if (e.code === 'Escape') { putBack(); closePanels(); $('#q').blur(); return; }
+  if (e.code === 'Escape') {
+    if (held && !e.repeat) relock = true;      // first Esc: put the book back and keep playing
+    putBack(); closePanels(); $('#q').blur();
+    return;
+  }
   if (e.target.matches('input')) return;
   if (e.key === '/') { e.preventDefault(); putBack(); $('#q').value = ''; closePanels(); hits = []; $('#q').focus(); }
   else if (e.code === 'KeyF' && held) inspector.flip();
+});
+
+// Re-capture the mouse on key release: a still-held Esc would release it again at once.
+// Chrome allows this without a click because the page (not the user) released it to show the book.
+// While captured, the next Esc is handled by the browser and brings back the normal cursor.
+let relock = false;
+addEventListener('keyup', e => {
+  if (e.code !== 'Escape' || !relock) return;
+  relock = false;
+  if (!held) lock();
 });
 
 function resize() {
