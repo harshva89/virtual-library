@@ -16,9 +16,12 @@ Open http://localhost:8000. Use `--port 8080` if 8000 is taken. Restart after re
 - Spine width comes from the median edition page count (300 if unknown).
 
 ## Extending
-- New map: add a module in `web/js/maps/`, register it in `maps/index.js`, open `/?map=your-id`.
+- New map: add a module in `web/js/maps/` (copy `base.js`, reuse the parts in `common.js`) and add it to
+  the list in `maps/index.js`. It then appears in the map chooser on the start screen; `/?map=your-id` preselects it.
 - Cover / spine / back art: `web/js/surfaces.js`.
-- Covers are fetched from Open Library when a book is opened and cached in `data/cover-cache/`.
+- Books with local JPGs use them. Only books without a front JPG fetch a cover from Open Library
+  (cached in `data/cover-cache/`).
+- Shelves show generated spines from a distance and switch to the spine JPGs when you walk up (`js/books.js`).
 
 ## Not included
 - Live Goodreads ratings (only a link). Ratings from your `ratings` table are shown if present.

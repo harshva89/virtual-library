@@ -3,8 +3,11 @@
     python web/server.py --database data/library.db
 """
 import argparse
+import gzip
 import json
 import re
+import struct
+import time
 import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -19,20 +22,31 @@ PROJECT_ROOT = WEB_ROOT.parent
 
 class Handler(SimpleHTTPRequestHandler):
     extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".css": "text/css"}
+    protocol_version = "HTTP/1.1"     # keep connections open between requests
+    timeout = 30
+    version = int(time.time())        # part of image URLs, so a restart invalidates the browser cache
 
-    def __init__(self, *args, catalog, cache_dir, covers_dir, **kwargs):
-        self.catalog, self.cache_dir, self.covers_dir = catalog, cache_dir, covers_dir
+    def __init__(self, *args, catalog, cache_dir, **kwargs):
+        self.catalog, self.cache_dir = catalog, cache_dir
         super().__init__(*args, directory=str(WEB_ROOT), **kwargs)
 
     def log_message(self, fmt, *args):
         pass
 
-    def send_body(self, body, content_type, status=200, cache="no-store"):
+    def end_headers(self):
+        if not self.path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-cache")     # pick up code changes on reload
+        super().end_headers()
+
+    def send_body(self, body, content_type, status=200, cache="no-store", encoding=None):
         try:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", cache)
+            if self.path.startswith("/api/"):
+                self.send_header("Cache-Control", cache)
+            if encoding:
+                self.send_header("Content-Encoding", encoding)
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -40,7 +54,10 @@ class Handler(SimpleHTTPRequestHandler):
             pass
 
     def send_json(self, data, status=200):
-        self.send_body(json.dumps(data).encode(), "application/json; charset=utf-8", status)
+        body, encoding = json.dumps(data, separators=(",", ":")).encode(), None
+        if len(body) > 4096 and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body, encoding = gzip.compress(body, 4), "gzip"
+        self.send_body(body, "application/json; charset=utf-8", status, encoding=encoding)
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -50,7 +67,9 @@ class Handler(SimpleHTTPRequestHandler):
         arg = lambda name: query.get(name, [""])[0]
         try:
             if url.path == "/api/layout":
-                return self.send_json(self.catalog.overview())
+                return self.send_json({**self.catalog.overview(), "version": self.version})
+            if m := re.fullmatch(r"/api/spines/(\d+)/(\d+)", url.path):
+                return self.spines(int(m[1]), int(m[2]))
             if m := re.fullmatch(r"/api/cabinet/(\d+)", url.path):
                 i = int(m[1])
                 if i < len(self.catalog.cabinets):
@@ -90,15 +109,29 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_body(path.read_bytes(), "image/jpeg", cache="max-age=86400")
 
     def asset(self, olid, kind):
-        path = (self.covers_dir / olid / f"{kind}.jpg").resolve()
-        root = self.covers_dir.resolve()
-        if not path.is_file():
-            sample = (root / "_sample" / f"{kind}.jpg").resolve()
-            if root in sample.parents and sample.is_file():
-                path = sample
-        if root not in path.parents or not path.is_file():
+        path = self.catalog.asset_path(olid, kind)
+        if not path:
             return self.send_json({"error": "asset not found"}, 404)
         self.send_body(path.read_bytes(), "image/jpeg", cache="max-age=86400")
+
+    def spines(self, cab_id, shelf):
+        """All spine JPGs of one shelf in one response: u32 index length, JSON [[key, size]], JPG bytes."""
+        if cab_id >= len(self.catalog.cabinets):
+            return self.send_json({"error": "not found"}, 404)
+        index, blobs, seen = [], [], {}
+        for b in self.catalog.cabinets[cab_id]["books"]:
+            if b["shelf"] != shelf or "spine" not in b["assets"]:
+                continue
+            path = self.catalog.asset_path(b["key"].rsplit("/", 1)[-1], "spine")
+            if not path:
+                continue
+            if path not in seen:                 # the shared mock sample is read once
+                seen[path] = path.read_bytes()
+            index.append([b["key"], len(seen[path])])
+            blobs.append(seen[path])
+        head = json.dumps(index, separators=(",", ":")).encode()
+        self.send_body(b"".join([struct.pack("<I", len(head)), head, *blobs]),
+                       "application/octet-stream", cache="max-age=86400")
 
 
 def main():
@@ -119,8 +152,7 @@ def main():
         print("The shelves will be empty. If build_catalog.py is still running, restart this once it finishes.")
 
     cache = Path(args.database).resolve().parent / "cover-cache"
-    covers = Path(args.covers_dir).resolve() if args.covers_dir else Path(args.database).resolve().parent / "covers"
-    handler = partial(Handler, catalog=catalog, cache_dir=cache, covers_dir=covers)
+    handler = partial(Handler, catalog=catalog, cache_dir=cache)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
         print(f"Open http://localhost:{args.port} in Chrome  (Ctrl+C to stop)")
         try:

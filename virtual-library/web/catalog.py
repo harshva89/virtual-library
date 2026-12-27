@@ -6,7 +6,10 @@ each SHELVES shelves of SHELF_WIDTH metres.
 import json
 import re
 import sqlite3
+import time
+import unicodedata
 import zlib
+from collections import defaultdict
 from pathlib import Path
 
 SHELVES = 5
@@ -30,6 +33,9 @@ GENRE_RULES = [
     ("Literary Fiction", ("literary", "classic")),
 ]
 FALLBACK_GENRE = "General Fiction"
+KINDS = ("front", "spine", "back")
+ASSET_ID = re.compile(r"(?:OL|MOCK)\w+")
+SEARCH_TIME_LIMIT = 1.0         # seconds allowed for the whole-catalog (unshelved) lookup
 
 
 def genre_for(subjects):
@@ -58,6 +64,24 @@ def sort_name(name):
     return (parts[-1].casefold() if parts else "~", name.casefold())
 
 
+def fold(text):
+    """Lower-case, accent-free text for matching."""
+    text = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def words_of(text):
+    return re.findall(r"[^\W_]+", fold(text))
+
+
+def searchable(text):
+    """' word word word' so that ' ' + prefix is a cheap word-prefix test."""
+    words = words_of(text)
+    if "'" in text or "\u2019" in text:          # let "enders" find "Ender's"
+        words += words_of(text.replace("'", "").replace("\u2019", ""))
+    return " " + " ".join(words)
+
+
 class Catalog:
     def __init__(self, db_path, app_db_path, covers_dir=None):
         self.db_path = Path(db_path).resolve()
@@ -74,69 +98,106 @@ class Catalog:
         con.row_factory = sqlite3.Row
         return con
 
-    def _asset_info(self, key):
-        olid = key.rsplit("/", 1)[-1]
-        if not re.fullmatch(r"(?:OL|MOCK)\w+", olid):
-            return [], None, None
-        folder = self.covers_dir / olid
-        assets = [kind for kind in ("front", "spine", "back") if (folder / f"{kind}.jpg").is_file()]
-        if not assets:
-            sample = self.covers_dir / "_sample"
-            assets = [kind for kind in ("front", "spine", "back") if (sample / f"{kind}.jpg").is_file()]
-        meta = {}
+    def asset_path(self, olid, kind):
+        """A book's own JPG, else the shared _sample one (mock setup), else None."""
+        if not ASSET_ID.fullmatch(olid) or kind not in KINDS:
+            return None
+        for folder in (olid, "_sample"):
+            path = self.covers_dir / folder / f"{kind}.jpg"
+            if path.is_file():
+                return path
+        return None
+
+    def _read_folder(self, folder):
+        """(available kinds, meta.json contents) for one cover folder, in one directory listing."""
         try:
-            meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            names = {p.name for p in folder.iterdir()}
+        except OSError:
+            return [], {}
+        meta = {}
+        if "meta.json" in names:
             try:
-                meta = json.loads((self.covers_dir / "_sample" / "meta.json").read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
                 pass
+        return [kind for kind in KINDS if f"{kind}.jpg" in names], meta
+
+    def _asset_info(self, olid, folders, sample):
+        assets, meta = self._read_folder(self.covers_dir / olid) if olid in folders else ([], {})
+        assets, meta = assets or sample[0], meta or sample[1]
         return assets, meta.get("bg"), meta.get("title_colour")
 
-    def record(self, con, key, genre_override=None):
-        work = con.execute(
-            "SELECT work_key, title, cover_id, front_cover_url, description, first_publish_year "
-            "FROM works WHERE work_key=?", (key,)).fetchone()
-        if not work:
-            return None
-        names = [r[0] for r in con.execute(
-            "SELECT a.name FROM work_authors wa LEFT JOIN authors a USING(author_key) "
-            "WHERE wa.work_key=? ORDER BY wa.rowid", (key,)) if r[0]]
-        subjects = [r[0] for r in con.execute(
-            "SELECT subject FROM work_subjects WHERE work_key=? ORDER BY rowid", (key,))]
-        editions = con.execute(
-            "SELECT page_count, cover_id, isbn13, isbn10, publisher, publish_date, physical_format "
-            "FROM editions WHERE work_key=?", (key,)).fetchall()
-        pages = sorted(r[0] for r in editions if r[0] and 20 <= r[0] <= 3000)
+    def _record(self, work, names, subjects, editions, asset_info, genre_override=None):
+        key = work["work_key"]
+        pages = sorted(r["page_count"] for r in editions if r["page_count"] and 20 <= r["page_count"] <= 3000)
         median_pages = pages[len(pages) // 2] if pages else None
-        edition_cover = next((r[1] for r in editions if r[1] and r[1] > 0), None)
+        edition_cover = next((r["cover_id"] for r in editions if r["cover_id"] and r["cover_id"] > 0), None)
         cover = work["cover_id"] if work["cover_id"] and work["cover_id"] > 0 else edition_cover
-        best = next((r for r in sorted(editions, key=lambda r: (r[2] is None, r[5] is None)) if r[2] or r[3]),
-                    editions[0] if editions else None)
-        assets, color, ink = self._asset_info(key)
+        ranked = sorted(editions, key=lambda r: (r["isbn13"] is None, r["publish_date"] is None))
+        best = next((r for r in ranked if r["isbn13"] or r["isbn10"]), editions[0] if editions else None)
+        assets, color, ink = asset_info
         return {
             "key": key, "title": work["title"], "author": names[0] if names else "Unknown author",
             "authors": names or ["Unknown author"], "genre": genre_override or genre_for(subjects),
             "pages": median_pages, "cover": cover, "cover_url": work["front_cover_url"],
             "t": thickness_for(median_pages), "h": height_for(key), "subjects": subjects[:12],
+            "all_subjects": subjects,
             "description": work["description"], "year": work["first_publish_year"],
-            "edition": dict(best) if best else {}, "assets": assets, "color": color, "ink": ink,
+            "edition": {k: best[k] for k in best.keys() if k != "work_key"} if best else {},
+            "assets": assets, "color": color, "ink": ink,
         }
 
+    WORK_COLUMNS = "w.work_key, w.title, w.cover_id, w.front_cover_url, w.description, w.first_publish_year"
+    EDITION_COLUMNS = ("e.work_key, e.page_count, e.cover_id, e.isbn13, e.isbn10, e.publisher, "
+                       "e.publish_date, e.physical_format")
+
     def _load(self):
+        """Read every shelved book with four bulk queries instead of four queries per book."""
         con = self.connect()
         try:
             con.execute("ATTACH DATABASE ? AS app", (str(self.app_db),))
-            books = [self.record(con, row[0], row[1])
-                     for row in con.execute("SELECT work_key, genre FROM app.library_books ORDER BY rowid")]
-            books = [book for book in books if book]
+            con.execute("CREATE TEMP TABLE shelf AS SELECT work_key, genre FROM app.library_books ORDER BY rowid")
+            join = "FROM temp.shelf s CROSS JOIN"      # CROSS JOIN: drive from the short list
+            names, subjects, editions = defaultdict(list), defaultdict(list), defaultdict(list)
+            for key, name in con.execute(
+                    f"SELECT s.work_key, a.name {join} work_authors wa ON wa.work_key=s.work_key "
+                    "LEFT JOIN authors a ON a.author_key=wa.author_key ORDER BY s.rowid, wa.rowid"):
+                if name:
+                    names[key].append(name)
+            for key, subject in con.execute(
+                    f"SELECT s.work_key, ws.subject {join} work_subjects ws ON ws.work_key=s.work_key "
+                    "ORDER BY s.rowid, ws.rowid"):
+                subjects[key].append(subject)
+            for row in con.execute(f"SELECT {self.EDITION_COLUMNS} {join} editions e ON e.work_key=s.work_key"):
+                editions[row["work_key"]].append(row)
+            works = con.execute(f"SELECT {self.WORK_COLUMNS}, s.genre AS genre {join} works w "
+                                "ON w.work_key=s.work_key ORDER BY s.rowid").fetchall()
         finally:
             con.close()
+
+        try:
+            folders = {p.name for p in self.covers_dir.iterdir() if p.is_dir()}
+        except OSError:
+            folders = set()
+        sample = self._read_folder(self.covers_dir / "_sample")
+        olids = [w["work_key"].rsplit("/", 1)[-1] for w in works]
+        infos = [self._asset_info(olid, folders, sample) for olid in olids]
+
+        books = []
+        for rank, (work, info) in enumerate(zip(works, infos)):
+            key = work["work_key"]
+            b = self._record(work, names[key], subjects[key], editions[key], info, work["genre"])
+            b["rank"] = rank                             # library_books order = popularity
+            title, authors = searchable(b["title"]), searchable(" ".join(names[key]))
+            other = searchable(" ".join([b["genre"], *subjects[key]]))
+            b["search"] = (title, authors, other, title + authors + other)
+            books.append(b)
 
         order = [g for g, _ in GENRE_RULES] + [FALLBACK_GENRE]
         books.sort(key=lambda b: (order.index(b["genre"]), sort_name(b["author"]), b["title"].casefold()))
         self.books = books
         self.by_key = {b["key"]: b for b in books}
+        self.by_rank = sorted(books, key=lambda b: b["rank"])
         self._pack()
 
     def _pack(self):
@@ -152,6 +213,8 @@ class Catalog:
                 cab = {"id": len(self.cabinets), "genre": genre, "books": []}
                 self.cabinets.append(cab)
             b["cabinet"], b["shelf"], b["x"] = cab["id"], shelf, round(x, 4)
+            previous = cab["books"][-1] if cab["books"] else None
+            b["position"] = previous["position"] + 1 if previous and previous["shelf"] == shelf else 1
             cab["books"].append(b)
             x += b["t"] + BOOK_GAP
         for c in self.cabinets:
@@ -183,63 +246,94 @@ class Catalog:
         return [{f: b[f] for f in fields} for b in self.cabinets[cab_id]["books"]]
 
     def location(self, b):
-        slot = b["cabinet"] % CABINETS_PER_HALL
-        half = CABINETS_PER_HALL // 2
-        side = "left" if slot < half else "right"
-        case, face = divmod(slot % half, 2)
-        hall = b["cabinet"] // CABINETS_PER_HALL
-        row = [o for o in self.cabinets[b["cabinet"]]["books"] if o["shelf"] == b["shelf"]]
-        position = next(i for i, o in enumerate(row) if o is b) + 1
-        face_text = ("the face you see as you walk in" if face == 0
-                     else "the far face (walk past it, then turn around)")
-        return {
-            "hall": hall, "cabinet": b["cabinet"], "slot": slot, "shelf": b["shelf"],
-            "directions": (f"Hall {hall + 1}, {side} side, bookcase {case + 1} from the entrance, "
-                           f"{face_text}. Shelf {b['shelf'] + 1} from the top, book {position} from the left."),
-        }
+        """Where a book is. Each map turns this into its own walking directions."""
+        return {"hall": b["cabinet"] // CABINETS_PER_HALL, "cabinet": b["cabinet"],
+                "slot": b["cabinet"] % CABINETS_PER_HALL, "shelf": b["shelf"], "position": b["position"]}
 
-    def search(self, query, limit=40):
-        words = re.findall(r"\w+", query)
-        if sum(map(len, words)) < 2:
-            return []
-        match = " ".join(f'"{word}"*' for word in words)
+    def _search_shelves(self, words, limit):
+        """All words must appear somewhere in the book; title matches rank first."""
+        needles = [" " + w for w in words]
+        phrase = " " + " ".join(words)
+        hits = []
+        for b in self.by_rank:
+            title, authors, other, combined = b["search"]
+            if not all(n in combined for n in needles):
+                continue
+            if title.startswith(phrase):
+                score = 0
+            elif all(n in title for n in needles):
+                score = 1
+            elif all(n in authors for n in needles):
+                score = 2
+            elif all(n in title or n in authors for n in needles):
+                score = 3
+            else:
+                score = 4
+            hits.append((score, b["rank"], b))
+        hits.sort(key=lambda h: h[:2])
+        return [h[2] for h in hits]
+
+    def _search_stacks(self, words, limit):
+        """Unshelved books from the FTS index. Rows come back in rowid (popularity) order, so LIMIT stops early."""
+        match = " ".join(f'"{w}"*' if len(w) > 1 else f'"{w}"' for w in words)
         con = sqlite3.connect(f"{self.app_db.as_uri()}?mode=ro", uri=True)
+        deadline = time.monotonic() + SEARCH_TIME_LIMIT
+        con.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
+        rows = []
         try:
-            sql = "SELECT work_key, title, authors, genre, subjects FROM search WHERE search MATCH ? {} ORDER BY rowid LIMIT ?"
-            fetch_limit = limit * 4
-            shelved = con.execute(sql.format("AND work_key IN (SELECT work_key FROM library_books)"),
-                                  (match, fetch_limit)).fetchall()
-            everything = con.execute(sql.format(""), (match, fetch_limit)).fetchall()
+            for row in con.execute("SELECT work_key, title, authors, genre FROM search "
+                                   "WHERE search MATCH ? LIMIT ?", (match, limit * 4)):
+                rows.append(row)
+        except sqlite3.OperationalError as exc:
+            if "interrupted" not in str(exc):
+                raise
         finally:
             con.close()
-        def token_prefix(value, word):
-            return re.search(rf"(?<!\w){re.escape(word)}\w*", value.casefold()) is not None
+        return rows
 
-        rows, seen_titles = [], set()
-        for row in shelved + everything:
-            fields = (row[1], row[2], row[3], row[4])
-            if not any(all(token_prefix(field or "", word) for word in words) for field in fields):
-                continue
-            title_key = re.sub(r"\W+", " ", row[1].casefold()).strip()
-            if row[0] in {item[0] for item in rows} or title_key in seen_titles:
-                continue
-            seen_titles.add(title_key)
-            rows.append(row)
-            if len(rows) >= limit:
-                break
-        return [{"key": key, "title": title, "author": authors.split(", ")[0] or "Unknown author",
-                 "genre": genre, "location": self.location(self.by_key[key]) if key in self.by_key else None}
-                for key, title, authors, genre, _subjects in rows]
+    def search(self, query, limit=40):
+        words = words_of(query)
+        if sum(map(len, words)) < 2:
+            return []
+        results, seen = [], set()
+
+        def add(key, title, author, genre, location):
+            identity = (" ".join(words_of(title)), fold(author))
+            if identity not in seen and len(results) < limit:
+                seen.add(identity)
+                results.append({"key": key, "title": title, "author": author, "genre": genre, "location": location})
+
+        for b in self._search_shelves(words, limit):
+            add(b["key"], b["title"], b["author"], b["genre"], self.location(b))
+            if len(results) >= limit:
+                return results
+        for key, title, authors, genre in self._search_stacks(words, limit):
+            if key not in self.by_key:
+                add(key, title, (authors or "").split(", ")[0] or "Unknown author", genre, None)
+        return results
 
     def detail(self, key):
         con = self.connect()
         try:
-            b = self.record(con, key, self.by_key[key]["genre"] if key in self.by_key else None)
-            if not b:
+            work = con.execute(f"SELECT {self.WORK_COLUMNS} FROM works w WHERE w.work_key=?", (key,)).fetchone()
+            if not work:
                 return None
+            names = [r[0] for r in con.execute(
+                "SELECT a.name FROM work_authors wa LEFT JOIN authors a USING(author_key) "
+                "WHERE wa.work_key=? ORDER BY wa.rowid", (key,)) if r[0]]
+            subjects = [r[0] for r in con.execute(
+                "SELECT subject FROM work_subjects WHERE work_key=? ORDER BY rowid", (key,))]
+            editions = con.execute(
+                f"SELECT {self.EDITION_COLUMNS} FROM editions e WHERE e.work_key=?", (key,)).fetchall()
             rating = con.execute("SELECT average_rating, ratings_count FROM ratings WHERE work_key=?", (key,)).fetchone()
         finally:
             con.close()
+        shelved = self.by_key.get(key)
+        folder = self.covers_dir / key.rsplit("/", 1)[-1]
+        info = ((shelved["assets"], shelved["color"], shelved["ink"]) if shelved else
+                self._asset_info(folder.name, {folder.name} if ASSET_ID.fullmatch(folder.name) else set(),
+                                 self._read_folder(self.covers_dir / "_sample")))
+        b = self._record(work, names, subjects, editions, info, shelved["genre"] if shelved else None)
         return {
             "key": key, "title": b["title"], "authors": b["authors"], "genre": b["genre"],
             "pages": b["pages"], "cover": b["cover"], "coverUrl": b["cover_url"],
@@ -247,5 +341,5 @@ class Catalog:
             "description": b["description"], "year": b["year"], "edition": b["edition"],
             "rating": dict(rating) if rating else None,
             "assets": b["assets"], "color": b["color"], "ink": b["ink"],
-            "location": self.location(self.by_key[key]) if key in self.by_key else None,
+            "location": self.location(shelved) if shelved else None,
         }

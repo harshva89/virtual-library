@@ -18,7 +18,7 @@ The application should provide:
 - The catalog, shelf layout, map design, and book-surface assets should remain independently replaceable and extensible.
 - Goodreads ratings are optional and should be fetched live when a selected book is opened, rather than blocking the bulk catalog build.
 
-The current first map is the **Grand Reading Hall**. It is a visual starting point; the map system is intended to support additional designs later.
+The current first map is **Base** (the Grand Reading Hall), chosen on the start screen. It is a visual starting point; the map system is intended to support additional designs later.
 
 ## Data source and catalog policy
 

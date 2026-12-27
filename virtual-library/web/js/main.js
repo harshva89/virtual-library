@@ -5,6 +5,7 @@ import { Player } from './player.js';
 import { Shelves } from './books.js';
 import { Guide } from './guide.js';
 import { Inspector } from './inspect.js';
+import { setAssetVersion, prefetchBook } from './assets.js';
 
 const $ = s => document.querySelector(s);
 const api = async url => { const r = await fetch(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); };
@@ -12,7 +13,8 @@ const el = (tag, text, props = {}) => Object.assign(document.createElement(tag),
 
 const canvas = $('#view');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+let pixelRatio = Math.min(devicePixelRatio, 1.5);
+renderer.setPixelRatio(pixelRatio);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.shadowMap.autoUpdate = false;           // the room is static: bake once
@@ -28,16 +30,14 @@ scene.environmentIntensity = 0.25;
 const camera = new THREE.PerspectiveCamera(68, 1, 0.05, 90);
 
 const info = await api('/api/layout').catch(err => { $('#status').textContent = 'Could not reach the server: ' + err.message; throw err; });
-const mapId = new URLSearchParams(location.search).get('map');
-const map = (maps[mapId] || maps['grand-reading-hall']).build(scene, info);
-const player = new Player(camera, map);
-const shelves = new Shelves(scene, map, info);
+setAssetVersion(info.version);
 const guide = new Guide(scene);
 const inspector = new Inspector();
 const raycaster = new THREE.Raycaster();
 raycaster.far = 4;
 
-let hall = 0, target = null, held = null, hovered = null, lastHover = null, busy = false;
+let map = null, player = null, shelves = null;     // created once a map is chosen
+let hall = 0, target = null, held = null, hovered = null;
 
 function goToHall(n, respawn = true) {
   hall = n;
@@ -51,29 +51,38 @@ function goToHall(n, respawn = true) {
   if (target?.location?.hall === n) highlight();
 }
 
-// ---------- panels ----------
+// ---------- search ----------
+let searchTimer, searchController, hits = [];
+$('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 120); });
+$('#q').addEventListener('focus', () => { document.exitPointerLock(); if (hits.length && $('#q').value) $('#results').hidden = false; });
+$('#search').addEventListener('submit', async e => {        // Enter: go to the best match
+  e.preventDefault();
+  clearTimeout(searchTimer);
+  if (await runSearch() && hits.length) guideTo(hits[0]);
+});
+
 function closePanels() { $('#results').hidden = true; }
 
-let searchTimer, searchSeq = 0, searchController;
-$('#q').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
-$('#q').addEventListener('focus', () => document.exitPointerLock());
-$('#search').addEventListener('submit', e => { e.preventDefault(); clearTimeout(searchTimer); runSearch(); });
-
+/** Resolves true when the list shows the results for the current text. */
 async function runSearch() {
-  const q = $('#q').value.trim(), seq = ++searchSeq, box = $('#results');
+  const q = $('#q').value.trim(), box = $('#results');
+  searchController?.abort();
+  searchController = new AbortController();
   $('#directory').hidden = true;
-  if (q.replace(/\W/g, '').length < 2) { box.hidden = true; return; }
-  searchController?.abort(); searchController = new AbortController();
-  let hits;
+  if (q.replace(/[^\p{L}\p{N}]/gu, '').length < 2) { hits = []; box.hidden = true; return false; }
+  const slow = setTimeout(() => { box.replaceChildren(el('p', 'Searching…')); box.hidden = false; }, 200);
   try {
     const response = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal: searchController.signal });
     if (!response.ok) throw new Error(`search: ${response.status}`);
     hits = await response.json();
   } catch (error) {
-    if (error.name === 'AbortError') return;
-    throw error;
-  }
-  if (seq !== searchSeq) return;
+    if (error.name === 'AbortError') return false;
+    console.error(error);
+    hits = [];
+    box.replaceChildren(el('p', 'Search failed. Is the server still running?'));
+    box.hidden = false;
+    return false;
+  } finally { clearTimeout(slow); }
   box.hidden = false;
   box.replaceChildren(...(hits.length ? hits.map(hit => {
     const b = el('button', hit.title, { className: 'row', type: 'button' });
@@ -81,16 +90,18 @@ async function runSearch() {
     b.onclick = () => guideTo(hit);
     return b;
   }) : [el('p', 'No books match that search.')]));
+  return true;
 }
 
 async function guideTo(hit) {
   closePanels(); $('#q').blur();
+  if (!hit.location) { putBack(); showBook(hit.key); return; }
+  putBack();
   target = hit;
-  if (!hit.location) { showBook(hit.key, null, null); return; }
   if (hit.location.hall !== hall) goToHall(hit.location.hall);
   else highlight();
   $('#guide').hidden = false;
-  $('#guide p').textContent = `“${hit.title}” — ${hit.location.directions} Follow the golden trail.`;
+  $('#guide p').textContent = `“${hit.title}” — ${map.directions(hit.location)} Follow the golden trail.`;
   lock();
 }
 
@@ -102,44 +113,54 @@ async function highlight() {
 $('#guide button').onclick = () => { target = null; guide.hide(); $('#guide').hidden = true; };
 
 // ---------- taking a book ----------
-async function showBook(key, from, picked) {
-  if (busy || held) return;
-  busy = true;
-  try {
-    held = picked || { key };
-    document.exitPointerLock();
-    const origin = from || (picked ? (() => {
-      camera.updateMatrixWorld();
-      const pos = new THREE.Vector3(), quat = new THREE.Quaternion();
-      picked.matrix.decompose(pos, quat, new THREE.Vector3());
-      pos.applyMatrix4(camera.matrixWorldInverse);
-      quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2));
-      quat.premultiply(camera.quaternion.clone().invert());
-      return { position: pos, quaternion: quat };
-    })() : { position: new THREE.Vector3(0, -0.4, -0.8), quaternion: new THREE.Quaternion() });
-    const source = picked?.book || (target?.key === key ? target : {});
-    const preview = {
-      key, title: source.title || 'Loading book…', authors: [source.author || 'Unknown author'],
-      genre: source.genre || '', pages: source.pages || null, cover: null, coverUrl: null,
-      t: source.t || 0.05, h: source.h || 0.3, subjects: [], description: 'Loading metadata…',
-      edition: {}, rating: null, assets: source.assets || [], location: source.location || null,
-    };
-    inspector.camera.fov = 40;
-    inspector.open(preview, origin);
-    if (picked) shelves.setTaken(picked, true);
-    showDetails(preview);
-    const d = await api(`/api/book?key=${encodeURIComponent(key)}`);
-    if (!held || (held.book?.key || held.key) !== key) return;
-    inspector.open(d, origin);
-    showDetails(d);
-  } finally { busy = false; }
+/** Where a shelved book is, relative to the camera, so it can fly from there into the hand. */
+function originOf(picked) {
+  if (!picked) return { position: new THREE.Vector3(0, -0.4, -0.8), quaternion: new THREE.Quaternion() };
+  camera.updateMatrixWorld();
+  const position = new THREE.Vector3(), quaternion = new THREE.Quaternion();
+  picked.matrix.decompose(position, quaternion, new THREE.Vector3());
+  position.applyMatrix4(camera.matrixWorldInverse);
+  quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2));
+  quaternion.premultiply(camera.quaternion.clone().invert());
+  return { position, quaternion };
 }
 
-async function takeBook(picked) { return showBook(picked.book.key, null, picked); }
+async function showBook(key, picked) {
+  if (held) return;
+  const mine = held = picked || { key };
+  document.exitPointerLock();
+  const origin = originOf(picked);
+  const details = api(`/api/book?key=${encodeURIComponent(key)}`);
+  details.catch(() => {});                     // handled where it is awaited
+  try {
+    if (picked) {
+      // The shelf record already knows the size and which JPGs exist: no need to wait for metadata.
+      const b = picked.book;
+      const preview = { key, title: b.title, authors: [b.author], genre: '', pages: null, t: b.t, h: b.h,
+        subjects: [], description: 'Loading metadata…', edition: {}, rating: null, assets: b.assets, location: null };
+      if (!await inspector.open(preview, origin) || held !== mine) return;
+      shelves.setTaken(picked, true);          // leaves the shelf in the same frame it appears in hand
+      showDetails(preview);
+    }
+    const d = await details;
+    if (held !== mine) return;
+    if (picked) inspector.refresh(d);
+    else {
+      if (!await inspector.open(d, origin) || held !== mine) return;
+      inspector.refresh(d);
+    }
+    showDetails(d);
+  } catch (error) {
+    console.error(error);
+    if (held === mine) putBack();
+  }
+}
+
+const takeBook = picked => showBook(picked.book.key, picked);
 
 function putBack() {
   if (!held) return;
-  if (held.mesh) shelves.setTaken(held, false);
+  if (held.mesh && held.saved) shelves.setTaken(held, false);
   held = null;
   inspector.close();
   $('#details').hidden = true;
@@ -158,7 +179,7 @@ function showDetails(d) {
   const rows = [['Genre', d.genre], ['First published', d.year], ['Publisher', ed.publisher], ['Edition date', ed.publish_date],
     ['Format', ed.physical_format], ['Pages', d.pages], ['ISBN', ed.isbn13 || ed.isbn10],
     ['Rating', d.rating?.average_rating && `${d.rating.average_rating.toFixed(2)} (${d.rating.ratings_count ?? 0})`],
-    ['Shelved', d.location ? d.location.directions : 'In the stacks']];
+    ['Shelved', d.location ? map.directions(d.location) : 'In the stacks']];
   for (const [k, v] of rows) if (v) dl.append(el('dt', k), el('dd', v));
   const link = el('a', 'Look up on Goodreads', { target: '_blank', rel: 'noopener',
     href: `https://www.goodreads.com/search?q=${encodeURIComponent(ed.isbn13 || ed.isbn10 || `${d.title} ${d.authors[0]}`)}` });
@@ -168,13 +189,35 @@ function showDetails(d) {
   box.scrollTop = 0;
 }
 
+// ---------- map choice ----------
+let chosen = maps.find(m => m.id === new URLSearchParams(location.search).get('map')) || maps[0];
+$('#maps').append(...maps.map(m => {
+  const input = el('input', '', { type: 'radio', name: 'map', value: m.id, checked: m === chosen });
+  input.onchange = () => chosen = m;
+  const label = el('label', '', { className: 'map' }), text = el('span', m.name);
+  text.append(el('small', m.description));
+  label.append(input, text);
+  return label;
+}));
+
+function start() {
+  map = chosen.build(scene, info);
+  player = new Player(camera, map);
+  shelves = new Shelves(scene, map, info);
+  goToHall(0);
+  $('#welcome').hidden = true;
+  lock();
+  renderer.setAnimationLoop(tick);
+  Object.assign(window.library, { shelves, player, map });
+}
+
 // ---------- input ----------
 function lock() { if ($('#welcome').hidden) canvas.requestPointerLock()?.catch?.(() => {}); }
-$('#enter').onclick = () => { $('#welcome').hidden = true; lock(); };
+$('#enter').onclick = start;
 
 let dragging = false;
 canvas.addEventListener('mousedown', e => {
-  if (e.button) return;
+  if (e.button || !map) return;
   closePanels(); $('#q').blur();
   if (held) { dragging = true; return; }
   if (document.pointerLockElement !== canvas) return lock();
@@ -183,12 +226,13 @@ canvas.addEventListener('mousedown', e => {
 addEventListener('mouseup', () => dragging = false);
 addEventListener('mousemove', e => {
   if (held) { if (dragging) inspector.drag(e.movementX, e.movementY); }
-  else if (document.pointerLockElement === canvas) player.look(e.movementX, e.movementY);
+  else if (player && document.pointerLockElement === canvas) player.look(e.movementX, e.movementY);
 });
 addEventListener('keydown', e => {
+  if (!map) return;
   if (e.code === 'Escape') { putBack(); closePanels(); $('#q').blur(); return; }
   if (e.target.matches('input')) return;
-  if (e.key === '/') { e.preventDefault(); putBack(); $('#q').value = ''; $('#q').focus(); }
+  if (e.key === '/') { e.preventDefault(); putBack(); $('#q').value = ''; closePanels(); hits = []; $('#q').focus(); }
   else if (e.code === 'KeyF' && held) inspector.flip();
 });
 
@@ -200,24 +244,37 @@ function resize() {
 addEventListener('resize', resize);
 resize();
 
-goToHall(0);
 $('#status').textContent = info.books
   ? `${info.books.toLocaleString()} books on the shelves in ${info.halls.length} hall(s).`
   : 'The catalog is empty, so the shelves are bare.';
 $('#enter').disabled = false;
 
 const clock = new THREE.Clock();
-let frame = 0;
+let frame = 0, slowFor = 0, prefetchTimer, prefetched = null;
 renderer.autoClear = false;
-renderer.setAnimationLoop(() => {
-  const dt = Math.min(clock.getDelta(), 0.05);
-  if (!held && $('#welcome').hidden) player.update(dt);
-  if (frame++ % 15 === 0) shelves.update(camera.position);
+function tick() {
+  const elapsed = clock.getDelta(), dt = Math.min(elapsed, 0.05);
+  // lower the resolution if the machine cannot keep up (below about 40 fps for 3 s)
+  slowFor = elapsed > 0.025 && elapsed < 0.5 ? slowFor + elapsed : Math.max(0, slowFor - elapsed);
+  if (slowFor > 3 && pixelRatio > 1) {
+    renderer.setPixelRatio(pixelRatio = Math.max(1, pixelRatio - 0.25));
+    resize();
+    slowFor = 0;
+  }
+  if (!held) player.update(dt);
+  if (frame++ % 10 === 0) shelves.update(camera.position);
+  shelves.work();
 
-  hovered = null;
-  if (!held) {
+  if (held) hovered = null;
+  else if (frame % 3 === 0) {
     raycaster.setFromCamera({ x: 0, y: 0 }, camera);
-    if (frame % 3 !== 0) hovered = lastHover; else hovered = lastHover = shelves.pick(raycaster);
+    hovered = shelves.pick(raycaster);
+    const key = hovered?.book.key || null;
+    if (key !== prefetched) {          // fetch the covers of the book being looked at, before the click
+      prefetched = key;
+      clearTimeout(prefetchTimer);
+      if (key) { const book = hovered.book; prefetchTimer = setTimeout(() => prefetchBook(book), 80); }
+    }
   }
   const tip = $('#hover');
   tip.style.display = hovered ? 'block' : 'none';
@@ -228,5 +285,5 @@ renderer.setAnimationLoop(() => {
   renderer.clear();
   renderer.render(scene, camera);
   if (held) { renderer.clearDepth(); renderer.render(inspector.scene, inspector.camera); }
-});
-window.library = { camera, goToHall, guideTo, takeBook, shelves, raycaster };  // handy for debugging
+}
+window.library = { camera, renderer, goToHall, guideTo, takeBook, raycaster };  // handy for debugging
