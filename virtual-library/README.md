@@ -175,6 +175,73 @@ python web\server.py --port 8000
 
 Open <http://localhost:8000> in Chrome.
 
+## Reproducible data setup and performance mock
+
+`data/library.db` is the large, read-only Open Library source catalog. `data/app.db` is the derived database used by the web server: it contains the curated shelf list in `library_books` and the whole-catalog FTS5 index in `search`.
+
+Do not run the setup script while the server is using the database you are replacing. Stop the server first with `Ctrl+C`.
+
+### Rebuild the full app database with ranking dumps
+
+The setup script downloads and overwrites these two files:
+
+- `data/dumps/ol_dump_ratings_latest.txt.gz`
+- `data/dumps/ol_dump_reading-log_latest.txt.gz`
+
+It then rebuilds `data/app.db` from `data/library.db`. `library.db` is never modified.
+
+```powershell
+python scripts\setup_data.py --mode full
+```
+
+This is a long-running operation. The downloads are large, and the app-database build scans the source catalog, relationship tables, ratings, and reading-log data before printing the shortlist and per-genre review list. Existing dump files are intentionally overwritten.
+
+Start the rebuilt catalog with both database paths explicit:
+
+```powershell
+python web\server.py `
+  --database data\library.db `
+  --app-db data\app.db `
+  --port 8000
+```
+
+### Create a 12,000-copy mock database
+
+This creates two separate ignored files:
+
+- `data/mock_library.db`: a source-style database
+- `data/mock_app.db`: the shelf and FTS database
+
+The default mock clones `White Fang` (`/works/OL74504W`) 12,000 times using unique synthetic work keys. The title, author, synopsis, subjects, editions, and cover metadata are otherwise the same. It does not change `library.db` or `app.db`, and it does not generate 12,000 image files.
+
+```powershell
+python scripts\setup_data.py `
+  --mode mock `
+  --database data\library.db `
+  --mock-count 12000
+```
+
+Run the server against the mock databases on a separate port:
+
+```powershell
+python web\server.py `
+  --database data\mock_library.db `
+  --app-db data\mock_app.db `
+  --covers-dir data\mock-covers `
+  --port 8001
+```
+
+Open <http://localhost:8001> to test catalog startup, shelf packing, search, and interaction with 12,000 repeated book records. The mock build itself takes time because it writes 12,000 source records, editions, relationships, and FTS rows. Every mock book uses the one shared sample asset set in `data/mock-covers/_sample/` for front, spine, and back rendering; the JPGs are not duplicated 12,000 times.
+
+To use another real source work as the repeated mock book:
+
+```powershell
+python scripts\setup_data.py `
+  --mode mock `
+  --mock-key /works/OL1088770W `
+  --mock-count 12000
+```
+
 ## Book covers
 
 `scripts/generate_covers.py` creates cover-derived `front.jpg`, `spine.jpg`, `back.jpg`, and `meta.json` files under `data/covers/<OLID>/`. It replaces the previous surface generator and can use optional OCR for title/author colour detection.

@@ -59,14 +59,14 @@ def sort_name(name):
 
 
 class Catalog:
-    def __init__(self, db_path, app_db_path):
+    def __init__(self, db_path, app_db_path, covers_dir=None):
         self.db_path = Path(db_path).resolve()
         self.app_db = Path(app_db_path).resolve()
         if not self.db_path.exists():
             raise FileNotFoundError(f"Database not found: {self.db_path}")
         if not self.app_db.exists():
             raise FileNotFoundError(f"App database not found: {self.app_db}. Run scripts\\build_app_db.py first.")
-        self.covers_dir = self.db_path.parent / "covers"
+        self.covers_dir = Path(covers_dir).resolve() if covers_dir else self.db_path.parent / "covers"
         self._load()
 
     def connect(self):
@@ -76,15 +76,21 @@ class Catalog:
 
     def _asset_info(self, key):
         olid = key.rsplit("/", 1)[-1]
-        if not re.fullmatch(r"OL\w+", olid):
+        if not re.fullmatch(r"(?:OL|MOCK)\w+", olid):
             return [], None, None
         folder = self.covers_dir / olid
         assets = [kind for kind in ("front", "spine", "back") if (folder / f"{kind}.jpg").is_file()]
+        if not assets:
+            sample = self.covers_dir / "_sample"
+            assets = [kind for kind in ("front", "spine", "back") if (sample / f"{kind}.jpg").is_file()]
         meta = {}
         try:
             meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            pass
+            try:
+                meta = json.loads((self.covers_dir / "_sample" / "meta.json").read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                pass
         return assets, meta.get("bg"), meta.get("title_colour")
 
     def record(self, con, key, genre_override=None):

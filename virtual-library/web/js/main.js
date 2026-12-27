@@ -106,7 +106,6 @@ async function showBook(key, from, picked) {
   if (busy || held) return;
   busy = true;
   try {
-    const d = await api(`/api/book?key=${encodeURIComponent(key)}`);
     held = picked || { key };
     document.exitPointerLock();
     const origin = from || (picked ? (() => {
@@ -118,9 +117,20 @@ async function showBook(key, from, picked) {
       quat.premultiply(camera.quaternion.clone().invert());
       return { position: pos, quaternion: quat };
     })() : { position: new THREE.Vector3(0, -0.4, -0.8), quaternion: new THREE.Quaternion() });
+    const source = picked?.book || (target?.key === key ? target : {});
+    const preview = {
+      key, title: source.title || 'Loading book…', authors: [source.author || 'Unknown author'],
+      genre: source.genre || '', pages: source.pages || null, cover: null, coverUrl: null,
+      t: source.t || 0.05, h: source.h || 0.3, subjects: [], description: 'Loading metadata…',
+      edition: {}, rating: null, assets: source.assets || [], location: source.location || null,
+    };
     inspector.camera.fov = 40;
-    inspector.open(d, origin);
+    inspector.open(preview, origin);
     if (picked) shelves.setTaken(picked, true);
+    showDetails(preview);
+    const d = await api(`/api/book?key=${encodeURIComponent(key)}`);
+    if (!held || (held.book?.key || held.key) !== key) return;
+    inspector.open(d, origin);
     showDetails(d);
   } finally { busy = false; }
 }

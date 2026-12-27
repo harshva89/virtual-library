@@ -63,7 +63,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return self.send_json(book)
             if m := re.fullmatch(r"/api/cover/(\d+)", url.path):
                 return self.cover(int(m[1]))
-            if m := re.fullmatch(r"/api/asset/(OL\w+)/(front|spine|back)", url.path):
+            if m := re.fullmatch(r"/api/asset/((?:OL|MOCK)\w+)/(front|spine|back)", url.path):
                 return self.asset(m[1], m[2])
             self.send_json({"error": "not found"}, 404)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -92,6 +92,10 @@ class Handler(SimpleHTTPRequestHandler):
     def asset(self, olid, kind):
         path = (self.covers_dir / olid / f"{kind}.jpg").resolve()
         root = self.covers_dir.resolve()
+        if not path.is_file():
+            sample = (root / "_sample" / f"{kind}.jpg").resolve()
+            if root in sample.parents and sample.is_file():
+                path = sample
         if root not in path.parents or not path.is_file():
             return self.send_json({"error": "asset not found"}, 404)
         self.send_body(path.read_bytes(), "image/jpeg", cache="max-age=86400")
@@ -101,12 +105,13 @@ def main():
     p = argparse.ArgumentParser(description="Run the Virtual Library")
     p.add_argument("--database", default=str(PROJECT_ROOT / "data" / "library.db"))
     p.add_argument("--app-db", default=str(PROJECT_ROOT / "data" / "app.db"))
+    p.add_argument("--covers-dir", help="cover asset root; use data/mock-covers for the mock setup")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args()
 
     print(f"Loading catalog from {args.database} ...")
     try:
-        catalog = Catalog(args.database, args.app_db)
+        catalog = Catalog(args.database, args.app_db, args.covers_dir)
     except Exception as exc:
         raise SystemExit(f"Could not load the catalog: {exc}")
     print(f"{len(catalog.books):,} curated books, {len(catalog.cabinets):,} cabinets, {catalog.hall_count} hall(s).")
@@ -114,7 +119,7 @@ def main():
         print("The shelves will be empty. If build_catalog.py is still running, restart this once it finishes.")
 
     cache = Path(args.database).resolve().parent / "cover-cache"
-    covers = Path(args.database).resolve().parent / "covers"
+    covers = Path(args.covers_dir).resolve() if args.covers_dir else Path(args.database).resolve().parent / "covers"
     handler = partial(Handler, catalog=catalog, cache_dir=cache, covers_dir=covers)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
         print(f"Open http://localhost:{args.port} in Chrome  (Ctrl+C to stop)")
